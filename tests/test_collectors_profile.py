@@ -289,3 +289,16 @@ async def test_profile_uses_homepage_brand_over_service_location_title(
         await c.run([{"id": cid, "name": current, "domain": domain}])
     assert (await state.get_company_by_domain(domain)).name == brand
     assert (await state.get_prospect(pid)).company == brand
+
+
+def test_school_page_headings_are_not_people():
+    html = """
+    <h3>Teacher Stories</h3><p>Our Partner Schools</p>
+    <h3>School Safety</h3><p>Superintendent</p>
+    <h3>Human Resources</h3><p>Director of Operations</p>
+    <h3>Daily Readings</h3><p>Editor</p>
+    <h3>Maria Lopez</h3><p>Director of Technology</p>
+    """
+    people = collector().detect_people(html)
+    assert [p["full_name"] for p in people] == ["Maria Lopez"]
+    assert people[0]["is_decision_maker"] is True

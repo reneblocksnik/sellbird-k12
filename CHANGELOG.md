@@ -27,6 +27,8 @@ minor versions can still change behaviour.
   `scripts/repair_nces_industry.py` repairs rows stored before (dry run by default, `--apply`).
 - Reading websites now takes the newest discovery first among never-read companies.
 
+- Team-page reading: school roles (superintendent, head teacher, technology, safeguarding, student services) count as decision makers; school page headings ("Teacher Stories", "School Safety") are no longer taken for people; "Director of Technology" and similar department titles were wrongly rejected as naming another organisation and now pass.
+
 ### Added
 - **US schools discovery source (`nces`).** Free, no key. Finds every US public school
   district (Urban Institute Education Data API, websites from the NCES CCD district file)

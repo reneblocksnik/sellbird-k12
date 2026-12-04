@@ -37,6 +37,7 @@ This fork aims Sellbird at K-12 schools (Blocksi filtering, monitoring and safet
 - **K-12 signals**: `ENROLLMENT`, `SCHOOL_COUNT`, `K12_INCUMBENT_VENDOR`, `ONE_TO_ONE_DEVICES`, `SAFETY_TECH_RFP`. They feed the fit score's buying signal. Confirm them on the Signals screen.
 - **Read all**: reads websites 200 at a time until none are left; Stop works between batches. Never-read companies go newest first.
 - **Fit score fix**: schools now get the sector points (`scripts/repair_nces_industry.py` repairs older rows).
+- **People on school sites**: K-12 roles (superintendent, head of school, head teacher, technology, safeguarding, student services and similar) now count as decision makers, and your ICP titles list takes more IT and safety titles (set under `icp.titles`). Page headings that look like names ("Teacher Stories", "School Safety", "Human Resources") are dropped, and "Director of Technology" is no longer mistaken for a title at another organisation.
 - Details: [CHANGELOG](CHANGELOG.md) and [docs/signals-and-pipeline.md](docs/signals-and-pipeline.md).
 
 **New releases, features and the roadmap go out first on X: [follow @sellbirdagent](https://x.com/sellbirdagent).**

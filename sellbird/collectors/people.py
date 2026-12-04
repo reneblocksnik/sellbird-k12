@@ -351,12 +351,23 @@ _FR_TITLE_WORDS = (r"(?:(?:et|and)\s+)?(?:%s|generale?|executi(?:f|ve)|principal
                    r"(?:[\s-]+(?:%s|generale?|executi(?:f|ve)|principale?|et))*" % (_FR_ROLE, _FR_ROLE))
 
 
+# Departments a school or district role is "of": "Director of Technology",
+# "Director of Student Services". Not another organisation.
+_DEPARTMENT = re.compile(
+    r"(?i)(?:technology|information|instruction(?:al)?|educational|education|student|students|"
+    r"pupil|digital|curriculum|learning|safety|security|operations|facilities|finance|human|"
+    r"business|special|academic|communications?|transportation|nutrition|athletics|"
+    r"enrollment|admissions|innovation|infrastructure|network|systems|it)\b")
+
+
 def title_names_other_org(title: str, domain: str, site_name: str = "") -> bool:
     for m in _TITLE_ORG.finditer(fold_accents(title or "")):
         org = m.group(1).strip()
         if re.fullmatch(r"(?i)(?:and\s+)?(?:owner|founder|co-?founder|ceo|cto|coo|cmo|president|"
                         r"principal|partner|director|chief[\w\s]*|operations|executive officer)", org) \
                 or re.fullmatch(rf"(?i){_FR_TITLE_WORDS}", org):
+            continue
+        if _DEPARTMENT.match(org):      # "Director of Technology" is a role, not an employer
             continue
         if not names_business(org, domain, site_name):
             return True
