@@ -244,6 +244,11 @@ DECISION_MAKER_TITLES = (
     "office manager", "marketing director", "marketing manager",
     "director of marketing", "vice president", "vp ", "managing director",
     "chief", "director",
+    # K-12: who buys or signs off on filtering and student-safety tools.
+    "superintendent", "head of school", "head teacher", "headteacher", "deputy head",
+    "technology", "information officer", "information security", "safeguarding",
+    "student services", "pupil services", "safety and security", "digital learning",
+    "network manager", "network administrator", "systems administrator",
     # French (Québec), accents folded: propriétaire, président(e), PDG,
     # fondateur/fondatrice, directeur/directrice, gérant(e), associé(e).
     "proprietaire", "president", "pdg", "fondat", "directeur", "directrice",
