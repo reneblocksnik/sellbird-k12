@@ -15,6 +15,9 @@ from sellbird.state import StateManager
 
 @pytest.fixture
 def client(monkeypatch):
+    # The run state is module-global: put it back afterwards for other tests.
+    monkeypatch.setattr(dash, "_discovery_kind", "discover")
+    monkeypatch.setattr(dash, "_discovery_report", None)
     with tempfile.TemporaryDirectory() as tmp:
         monkeypatch.setattr(dash, "DB_PATH", Path(tmp) / "sellbird.db")
         monkeypatch.setattr(dash, "WEB_DIR", Path(__file__).resolve().parent.parent / "sellbird" / "web")

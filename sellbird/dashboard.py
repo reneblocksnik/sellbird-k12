@@ -3754,6 +3754,7 @@ async def get_discovery_providers():
             "running": bool(_discovery_task and not _discovery_task.done()),
             "running_kind": _discovery_kind,
             "unprofiled": await state.count_companies_needing_profile(),
+            "contacts_pending": await state.count_companies_needing_prospects(profiled_only=True),
             "last_report": _discovery_report,
         }
     except Exception as e:
@@ -3937,6 +3938,85 @@ async def start_profile(all: bool = False):
         if all:
             await state.set_setting("discovery_paused", "")
         _discovery_kind = "profile_all" if all else "profile"
+        _discovery_report = None
+        _discovery_task = asyncio.create_task(_go())
+        return {"success": True, "pending": pending}
+    except Exception as e:
+        return JSONResponse({"success": False, "message": str(e)}, status_code=500)
+
+
+@app.post("/api/prospecting/run")
+async def start_contact_search(all: bool = False):
+    """Look for people at companies whose website was read and that have none yet.
+
+    Runs the Scout's contact step on its own: it reads each company's team
+    page, keeps people whose title matches your ICP and looks for their email.
+    No web search, no drafting, nothing is sent, and the engine need not be
+    running. One call does 50 companies; ``?all=1`` repeats until none are
+    left, the stop button is pressed, or it stops making progress.
+    """
+    global _discovery_task, _discovery_report, _discovery_kind
+
+    if _discovery_task and not _discovery_task.done():
+        return JSONResponse({"success": False, "message": "a run is already going"},
+                            status_code=409)
+    try:
+        from sellbird.agents.scout import Scout
+        from sellbird.config import load_env
+
+        brain, state, config = await _offer_brain()
+        pending = await state.count_companies_needing_prospects(profiled_only=True)
+        if not pending:
+            return {"success": True, "pending": 0}
+        scout = Scout(brain, state, config, load_env())
+
+        async def _go():
+            global _discovery_report
+            checked = people = failures = 0
+            errors: list[str] = []
+            stopped = ""
+            try:
+                while True:
+                    if await state.get_setting("discovery_paused"):
+                        stopped = "stopped from dashboard"
+                        break
+                    before = await state.count_companies_needing_prospects(profiled_only=True)
+                    if not before:
+                        break
+                    try:
+                        people += await scout.find_contacts(limit=50)
+                    except Exception as exc:
+                        logger.exception("contact search batch failed")
+                        errors.append(str(exc))
+                        failures += 1
+                        if failures >= 3:
+                            stopped = "failed 3 times in a row"
+                            break
+                        await asyncio.sleep(30)
+                        continue
+                    failures = 0
+                    after = await state.count_companies_needing_prospects(profiled_only=True)
+                    checked += max(before - after, 0)
+                    if not all:
+                        break
+                    if after >= before:
+                        stopped = "no progress"
+                        break
+            except Exception as exc:
+                logger.exception("contact search failed")
+                errors.append(str(exc))
+                stopped = "failed"
+            _discovery_report = {
+                "contacts_checked": checked,
+                "new_people": people,
+                "remaining": await state.count_companies_needing_prospects(profiled_only=True),
+                **({"stopped": stopped} if stopped else {}),
+                **({"errors": errors[-3:]} if errors else {}),
+            }
+
+        if all:
+            await state.set_setting("discovery_paused", "")
+        _discovery_kind = "contacts_all" if all else "contacts"
         _discovery_report = None
         _discovery_task = asyncio.create_task(_go())
         return {"success": True, "pending": pending}

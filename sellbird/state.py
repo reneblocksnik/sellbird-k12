@@ -2938,7 +2938,7 @@ class StateManager:
             await db.commit()
 
     async def companies_needing_prospects(
-        self, limit: int = 10, stale_days: int = 14
+        self, limit: int = 10, stale_days: int = 14, profiled_only: bool = False
     ) -> list[dict]:
         """Companies with a domain, zero prospects, and no recent check.
 
@@ -2962,13 +2962,21 @@ class StateManager:
                    WHERE c.domain != ''
                      AND (c.prospects_checked_at IS NULL
                           OR c.prospects_checked_at < datetime('now', ?))
+                     AND (? = 0 OR c.profile_checked_at IS NOT NULL)
                    GROUP BY c.id
                    HAVING COUNT(p.id) = 0
                    ORDER BY c.prospects_checked_at IS NOT NULL, c.prospects_checked_at
                    LIMIT ?""",
-                (f"-{int(stale_days)} days", int(limit)),
+                (f"-{int(stale_days)} days", 1 if profiled_only else 0, int(limit)),
             ) as cursor:
                 return [dict(r) for r in await cursor.fetchall()]
+
+    async def count_companies_needing_prospects(
+        self, stale_days: int = 14, profiled_only: bool = False
+    ) -> int:
+        """How many companies ``companies_needing_prospects`` could still return."""
+        return len(await self.companies_needing_prospects(
+            limit=1_000_000, stale_days=stale_days, profiled_only=profiled_only))
 
     async def mark_prospects_checked(self, company_id: str):
         """Record that a prospect-backfill pass looked at this company,

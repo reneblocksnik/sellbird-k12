@@ -2703,7 +2703,55 @@ function sourceName(key) {
   return own(names, key) || String(key || '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
 }
 
+// Websites are read but nobody has looked for contacts there yet: this step
+// reads each team page and looks for emails. It drafts and sends nothing.
+let _contactPoll = null;
+async function loadContactCard() {
+  const el = document.getElementById('prospects-find');
+  if (!el) return;
+  const d = await api('/api/discover/providers');
+  if (!d || d.error) { el.innerHTML = ''; return; }
+  const running = !!d.running && String(d.running_kind || '').startsWith('contacts');
+  const busy = !!d.running;
+  const report = !d.running && d.last_report && d.last_report.contacts_checked !== undefined ? d.last_report : null;
+  if (!running && _contactPoll) {
+    clearInterval(_contactPoll); _contactPoll = null;
+    if (report) loadProspects();
+  }
+  const n = d.contacts_pending || 0;
+  if (!n && !running && !report) { el.innerHTML = ''; return; }
+  el.innerHTML = '<div class="card" style="margin-bottom:16px"><div class="row">' +
+    '<div class="grow"><p class="t">' + (running ? 'Looking for contacts…'
+      : plural(n, 'company', 'companies') + ' read, no contacts looked for yet') + '</p>' +
+    '<p class="s">' + (report
+      ? 'Last run: ' + report.contacts_checked + ' checked, ' + report.new_people + ' new ' +
+        (report.new_people === 1 ? 'person' : 'people') + ', ' + report.remaining + ' left.' +
+        (report.stopped ? ' Stopped: ' + escHtml(report.stopped) + '.' : '')
+      : 'Reads each team page, keeps people whose title matches your ideal customer, and looks for their email. ' +
+        'Nothing is written or sent. "Find contacts" does 50 companies; "Find for all" keeps going until Stop.') + '</p></div>' +
+    (running
+      ? '<button class="btn btn-sm rowbtn" onclick="stopDiscovery()">Stop</button>'
+      : '<button class="btn btn-primary btn-sm rowbtn" onclick="runContacts(this)"' + (busy || !n ? ' disabled' : '') + '>Find contacts</button>' +
+        '<button class="btn btn-sm rowbtn" onclick="runContacts(this, true)"' + (busy || !n ? ' disabled' : '') + '>Find for all</button>') +
+    '</div></div>';
+  if (running && !_contactPoll) _contactPoll = setInterval(loadContactCard, 4000);
+}
+
+async function runContacts(btn, all) {
+  btn.disabled = true;
+  btn.textContent = 'Starting…';
+  const data = await api('/api/prospecting/run' + (all ? '?all=1' : ''), {method: 'POST'});
+  if (data && data.success) {
+    showToast(data.pending ? (all ? 'Looking for contacts at ' + data.pending + ' companies. Use Stop to end it.'
+      : 'Looking for contacts at up to 50 companies.') : 'Every read company has been checked.', 'success');
+  } else {
+    showToast(failMsg(data, 'Could not start.'), 'error');
+  }
+  loadContactCard();
+}
+
 async function loadProspects() {
+  loadContactCard();
   const el = document.getElementById('prospects-table');
   const [data, pipe] = await Promise.all([api('/api/prospects'), api('/api/pipeline')]);
   if (!data) { el.innerHTML = offlineState(); return; }

@@ -38,6 +38,7 @@ This fork aims Sellbird at K-12 schools (Blocksi filtering, monitoring and safet
 - **Read all**: reads websites 200 at a time until none are left; Stop works between batches. Never-read companies go newest first.
 - **Fit score fix**: schools now get the sector points (`scripts/repair_nces_industry.py` repairs older rows).
 - **People on school sites**: K-12 roles (superintendent, head of school, head teacher, technology, safeguarding, student services and similar) now count as decision makers, and your ICP titles list takes more IT and safety titles (set under `icp.titles`). Page headings that look like names ("Teacher Stories", "School Safety", "Human Resources") are dropped, and "Director of Technology" is no longer mistaken for a title at another organisation.
+- **Find contacts** (People page): after websites are read, one click looks for people at those companies without starting the engine. It reads each team page, keeps people whose title matches `icp.titles` and looks for their email. Nothing is written or sent. "Find contacts" does 50 companies, "Find for all" keeps going until none are left or you press Stop. API: `POST /api/prospecting/run[?all=1]`.
 - Details: [CHANGELOG](CHANGELOG.md) and [docs/signals-and-pipeline.md](docs/signals-and-pipeline.md).
 
 **New releases, features and the roadmap go out first on X: [follow @sellbirdagent](https://x.com/sellbirdagent).**

@@ -691,7 +691,20 @@ class Scout:
 
     # ── Strategy 0: Known companies with zero prospects ──
 
-    async def _prospect_via_known_companies(self) -> int:
+    async def find_contacts(self, limit: int = 50) -> int:
+        """Look for contacts at companies whose website was read and that have
+        none yet. Runs only this step (no web search, no Hunter, no drafting),
+        so it can be started from the dashboard without the engine. Returns
+        the number of new prospects."""
+        self._seen_prospect_keys = set()
+        self._seen_domains = set()
+        self._site_reads, self._site_evidence, self._own_domains = {}, {}, {}
+        self._challenged = set()
+        return await self._prospect_via_known_companies(limit=limit, profiled_only=True)
+
+    async def _prospect_via_known_companies(
+        self, limit: int = MAX_COMPANIES_PER_CYCLE, profiled_only: bool = False
+    ) -> int:
         """Scrape team pages for companies already on file with no contacts.
 
         Company-only sources (`sellbird discover`, directory scraping, etc.)
@@ -707,7 +720,7 @@ class Scout:
 
         try:
             companies = await self.state.companies_needing_prospects(
-                limit=MAX_COMPANIES_PER_CYCLE
+                limit=limit, **({"profiled_only": True} if profiled_only else {})
             )
         except Exception as e:
             logger.debug(f"companies_needing_prospects failed: {e}")

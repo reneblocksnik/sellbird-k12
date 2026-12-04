@@ -30,6 +30,7 @@ minor versions can still change behaviour.
 - Team-page reading: school roles (superintendent, head teacher, technology, safeguarding, student services) count as decision makers; school page headings ("Teacher Stories", "School Safety") are no longer taken for people; "Director of Technology" and similar department titles were wrongly rejected as naming another organisation and now pass.
 
 ### Added
+- **Find contacts** on the People page: runs the Scout's contact step on its own for companies whose website was read and that have no contacts, 50 at a time or all of them, with Stop. No search, no drafting, nothing sent; the engine need not be running.
 - **US schools discovery source (`nces`).** Free, no key. Finds every US public school
   district (Urban Institute Education Data API, websites from the NCES CCD district file)
   and private school (NCES Private School Survey; websites looked up with TinyFish and
