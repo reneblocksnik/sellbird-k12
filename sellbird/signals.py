@@ -384,6 +384,85 @@ SIGNAL_CATALOG: list[dict] = [
         "cost_note": "free (site HTML)",
         "confidence_floor": 0.0,
     },
+    # ── K-12: what makes a school or district a good prospect ──
+    {
+        "code": "ENROLLMENT",
+        "label": "Student enrollment",
+        "description": (
+            "How many students the district or school enrols (federal NCES data: "
+            "the US schools source). Size is the first qualifier: a 20,000-student "
+            "district runs thousands of managed devices and has a real "
+            "technology budget; a 150-student one rarely does."
+        ),
+        "category": "discovery",
+        "value_type": "num",
+        "collector": "discover",
+        "cost_note": "included in the US schools source (free)",
+        "confidence_floor": 0.0,
+    },
+    {
+        "code": "SCHOOL_COUNT",
+        "label": "Number of schools in the district",
+        "description": (
+            "How many schools a district runs (federal NCES data). More campuses "
+            "means more devices and networks to filter and monitor, and one "
+            "decision covers all of them."
+        ),
+        "category": "discovery",
+        "value_type": "num",
+        "collector": "discover",
+        "cost_note": "included in the US schools source (free)",
+        "confidence_floor": 0.0,
+    },
+    {
+        "code": "K12_INCUMBENT_VENDOR",
+        "label": "Uses a web-filter / classroom-monitoring vendor",
+        "description": (
+            "A filtering, classroom-monitoring or student-safety product named on "
+            "the school's own pages: GoGuardian, Securly, Lightspeed Systems, "
+            "Linewize, Gaggle, ContentKeeper, iboss, Netsweeper, Smoothwall, "
+            "Impero, Hapara, Bark for Schools, Cisco Umbrella, FortiGuard. It "
+            "tells you who you would displace. Blocksi is detected too, so an "
+            "existing customer is recognised instead of pitched. One row per "
+            "vendor; a clean scan is recorded as none found."
+        ),
+        "category": "profile",
+        "value_type": "text",
+        "collector": "profile",
+        "cost_note": "free (homepage and technology page)",
+        "confidence_floor": 0.0,
+    },
+    {
+        "code": "ONE_TO_ONE_DEVICES",
+        "label": "Runs a 1:1 device program",
+        "description": (
+            "The school says it issues a device to every student (1:1 "
+            "Chromebooks, iPads or laptops), or publishes a student device "
+            "handbook, insurance or distribution page. Every 1:1 school must "
+            "filter and monitor each device on and off campus, which is exactly "
+            "what Blocksi does."
+        ),
+        "category": "profile",
+        "value_type": "text",
+        "collector": "profile",
+        "cost_note": "free (homepage and technology page)",
+        "confidence_floor": 0.0,
+    },
+    {
+        "code": "SAFETY_TECH_RFP",
+        "label": "Open RFP for filtering, safety monitoring or devices",
+        "description": (
+            "A bid or RFP on the district's purchasing page about web filtering, "
+            "student-safety monitoring, classroom management, device management "
+            "or E-rate services. The strongest buying signal there is: they have "
+            "budget and a deadline right now. Shown with the RFP title and a link."
+        ),
+        "category": "profile",
+        "value_type": "text",
+        "collector": "profile",
+        "cost_note": "free (purchasing / bids page)",
+        "confidence_floor": 0.0,
+    },
 ]
 
 

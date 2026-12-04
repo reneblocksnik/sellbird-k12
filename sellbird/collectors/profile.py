@@ -24,6 +24,7 @@ from sellbird.public_http import public_http_client
 from sellbird.startups import funding_text
 
 from sellbird.collectors.ats import detect_board, matching_roles, read_board, role_keywords
+from sellbird.collectors import k12
 
 from sellbird.collectors.discover import (
     name_from_domain, name_matches_domain, site_name_from_html,
@@ -127,6 +128,17 @@ _CAREERS_ANCHOR = re.compile(r"^(careers?|jobs|join us|join (our|the) team|we['�
 MAX_BOARD_ROLES = 5
 CONTACT_PATHS = ("/contact", "/contact-us", "/get-a-quote", "/free-estimate",
                  "/request-estimate", "/quote")
+# K-12: the school's technology page and its purchasing / bids page. As with
+# careers, a link on the homepage beats a guessed path.
+TECH_PATHS = ("/technology", "/departments/technology", "/district/technology",
+              "/technology-department", "/information-technology")
+TECH_ANCHOR = re.compile(r"\b(technology|edtech|instructional technology|digital learning|"
+                         r"it department|information technology|1\s*:\s*1|chromebook|"
+                         r"acceptable use|student devices?)\b", re.I)
+PURCHASING_PATHS = ("/bids", "/rfp", "/rfps", "/bids-and-rfps", "/purchasing",
+                    "/procurement", "/departments/purchasing", "/bid-opportunities")
+PURCHASING_ANCHOR = re.compile(r"\b(bids?|rfps?|purchasing|procurement|solicitations?|"
+                               r"bid opportunities|request for proposals?)\b", re.I)
 
 # Accented letters folded to their base letter one for one ("é" -> "e",
 # "Ç" -> "C"), so French text matches ASCII patterns and a match's span is
@@ -976,6 +988,61 @@ class ProfileCollector:
                     break
             for r in roles:
                 add("HIRING_ROLE", text=r, url=curl)
+    async def _linked_page(self, site: str, home: str, domain: str,
+                           anchor: re.Pattern, paths) -> tuple[str, str]:
+        """(url, html) of the page the homepage links to under ``anchor``
+        (same site only), else the first of ``paths`` that exists."""
+        for link in re.finditer(r'(?is)<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>',
+                                _strip_code(home)):
+            url = urljoin(site + "/", link.group(1).strip())
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower().removeprefix("www.")
+            if parsed.scheme not in ("http", "https") or not (
+                    host == domain or host.endswith("." + domain)):
+                continue
+            label = re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", " ", link.group(2))).strip()
+            if len(label) <= 40 and anchor.search(html_unescape(label)) and parsed.path.strip("/"):
+                html = await self._get(url)
+                if html and len(html) > 500:
+                    return url, html
+                break
+        return await self._first_present(site, paths)
+
+    async def _k12(self, site: str, home: str, domain: str, add) -> None:
+        """Vendor, 1:1 program and safety RFPs, from the homepage, the
+        technology page and the purchasing page. Any failure costs only
+        these signals."""
+        need_tech = any(self.wants(c) for c in ("K12_INCUMBENT_VENDOR", "ONE_TO_ONE_DEVICES"))
+        pages = [_strip_code(home)]
+        tech_url = ""
+        if need_tech:
+            tech_url, tech = await self._linked_page(site, home, domain, TECH_ANCHOR, TECH_PATHS)
+            if tech:
+                pages.append(_strip_code(tech))
+
+        if self.wants("K12_INCUMBENT_VENDOR"):
+            vendors = k12.incumbent_vendors(pages)
+            for name, conf in vendors:
+                add("K12_INCUMBENT_VENDOR", text=name, conf=conf, url=tech_url or site)
+            if not vendors:
+                add("K12_INCUMBENT_VENDOR", num=0, url=tech_url or site)
+
+        if self.wants("ONE_TO_ONE_DEVICES"):
+            found = k12.one_to_one_program(pages)
+            add("ONE_TO_ONE_DEVICES", num=1 if found else 0,
+                text=found[0] if found else "", conf=found[1] if found else 1.0,
+                url=tech_url or site)
+
+        if self.wants("SAFETY_TECH_RFP"):
+            purl, phtml = await self._linked_page(site, home, domain, PURCHASING_ANCHOR,
+                                                  PURCHASING_PATHS)
+            rfps = k12.safety_solicitations(_strip_code(phtml)) if phtml else []
+            for title, conf in rfps:
+                add("SAFETY_TECH_RFP", text=title, conf=conf, url=purl)
+            if not rfps:
+                # Looked, nothing open: closes last month's RFP.
+                add("SAFETY_TECH_RFP", num=0, url=purl or site)
+
     async def _search_hit(self, company_id: str, code: str) -> bool:
         """Is the latest reading a preset search's hit? (see state.search_hit)"""
         if getattr(self, "state", None) is None:
@@ -1289,6 +1356,14 @@ class ProfileCollector:
                 await self._hiring(site, home, domain, add)
             except Exception as e:
                 logger.info(f"profile: {domain} open roles unread: {type(e).__name__}: {e}")
+
+        # K-12: incumbent filter vendor, 1:1 device program, safety RFPs.
+        if any(self.wants(c) for c in ("K12_INCUMBENT_VENDOR", "ONE_TO_ONE_DEVICES",
+                                       "SAFETY_TECH_RFP")):
+            try:
+                await self._k12(site, home, domain, add)
+            except Exception as e:
+                logger.info(f"profile: {domain} K-12 signals unread: {type(e).__name__}: {e}")
 
         # team page → people
         if self.wants("CONTACT_FOUND") or self.wants("DECISION_MAKER_TITLE"):

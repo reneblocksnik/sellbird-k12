@@ -2872,7 +2872,9 @@ class StateManager:
 
         Never checked, or last checked longer ago than ``stale_days`` —
         ordered nulls-first so it rotates through the whole backlog instead
-        of retrying the same top-N-by-created_at companies every cycle.
+        of retrying the same top-N-by-created_at companies every cycle. Among
+        companies never checked, the newest discovery goes first, so the run
+        you just made is read before an old backlog.
         ``profile_checked_at`` is set on every attempt regardless of outcome
         (see ProfileCollector.run), so an unreachable site still counts as
         checked and rotates out instead of being retried forever. A profile
@@ -2890,7 +2892,8 @@ class StateManager:
                    WHERE c.domain != ''
                      AND ({_LAST_PROFILED} IS NULL
                           OR {_LAST_PROFILED} < datetime('now', ?))
-                   ORDER BY {_LAST_PROFILED} IS NOT NULL, {_LAST_PROFILED}
+                   ORDER BY {_LAST_PROFILED} IS NOT NULL, {_LAST_PROFILED},
+                            c.created_at DESC
                    LIMIT ?""",
                 (f"-{int(stale_days)} days", int(limit)),
             ) as cursor:

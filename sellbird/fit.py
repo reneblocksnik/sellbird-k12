@@ -11,7 +11,10 @@ the moment it changes.
     reachable         25  best email: verified 25, risky 12, guess 5;
                           a contact form alone is 5
     buying signal     25  an open role matching icp.hiring_signals
-                          (5 for a careers page with no matching role)
+                          (5 for a careers page with no matching role), and for
+                          K-12: an open filtering / safety RFP 25, a competing
+                          filter vendor in use 15, a 1:1 device program 10
+                          (together at most 25)
 
 A company on the do-not-contact list scores 0.
 """
@@ -49,6 +52,44 @@ def current_roles(observations: list[dict]) -> list[dict]:
     closed = [i for i, o in enumerate(roles)
               if o.get("value_num") == 0 and not (o.get("value_text") or "").strip()]
     return roles[closed[-1]:] if closed else roles
+
+
+def current_rows(observations: list[dict], code: str) -> list[dict]:
+    """Rows for ``code`` that say something and are still current: those after
+    the latest "scanned, found none" row (num 0, no text), which closes them."""
+    rows = sorted((o for o in observations if o.get("signal_code") == code),
+                  key=lambda o: o.get("observed_at") or "")
+    closed = [i for i, o in enumerate(rows)
+              if o.get("value_num") == 0 and not (o.get("value_text") or "").strip()]
+    rows = rows[closed[-1] + 1:] if closed else rows
+    return [o for o in rows if (o.get("value_text") or "").strip()
+            or o.get("value_num") not in (None, 0)]
+
+
+K12_RFP, K12_COMPETITOR, K12_DEVICES = 25, 15, 10
+
+
+def k12_buying(observations: list[dict]) -> tuple[int, list[str]]:
+    """Points and reasons from the K-12 signals (0 when none were collected)."""
+    points, reasons = 0, []
+    rfps = current_rows(observations, "SAFETY_TECH_RFP")
+    if rfps:
+        points += K12_RFP
+        reasons.append(f"open RFP: {rfps[0].get('value_text')}")
+    vendors = [(o.get("value_text") or "").strip()
+               for o in current_rows(observations, "K12_INCUMBENT_VENDOR")]
+    if any(v.lower() == "blocksi" for v in vendors):
+        reasons.append("already uses Blocksi")
+    else:
+        rivals = [v for v in vendors if v]
+        if rivals:
+            points += K12_COMPETITOR
+            reasons.append(f"uses {rivals[0]} today")
+    devices = current_rows(observations, "ONE_TO_ONE_DEVICES")
+    if devices:
+        points += K12_DEVICES
+        reasons.append(devices[0].get("value_text") or "1:1 device program")
+    return points, reasons
 
 
 def company_fit(company: dict, prospects: list[dict], observations: list[dict],
@@ -108,12 +149,18 @@ def company_fit(company: dict, prospects: list[dict], observations: list[dict],
     terms = _hiring_terms(icp)
     roles = current_roles(observations)
     hit = next((t for o in roles if (t := _role_matches(o.get("value_text"), terms))), "")
+    buying = 0
     if hit:
-        score += BUYING
+        buying = BUYING
         reasons.append(f"hiring: {hit}")
     elif roles:
-        score += 5
+        buying = 5
         reasons.append("careers page, no matching role")
+    k12_points, k12_reasons = k12_buying(observations)
+    if k12_reasons:
+        buying = min(BUYING, buying + k12_points)
+        reasons.extend(k12_reasons)
+    score += buying
 
     return min(score, 100), reasons
 

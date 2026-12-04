@@ -3718,7 +3718,7 @@ async def get_activity():
 
 _discovery_task: asyncio.Task | None = None
 _discovery_report: dict | None = None
-_discovery_kind = "discover"   # or "profile": reading sites has no stop switch
+_discovery_kind = "discover"   # or "profile" (one batch, no stop) or "profile_all" (stoppable)
 
 
 def _discovery_queries(body: dict, config):
@@ -3853,10 +3853,14 @@ async def start_discovery(request: Request):
 
 
 @app.post("/api/profile/run")
-async def start_profile():
+async def start_profile(all: bool = False):
     """Read the websites of everything discovered but not yet looked at.
 
     Free and model-free, so there is nothing to estimate and no cap to set.
+    One call reads up to 200. With ``?all=1`` it keeps going, 200 at a time,
+    until nothing is left, the stop button is pressed (the same kill switch as
+    discovery, read between batches), or it stops making progress. A batch
+    that fails is retried after a pause; three failures in a row end the run.
     """
     global _discovery_task, _discovery_report
 
@@ -3880,18 +3884,59 @@ async def start_profile():
                     config = load_config()
                 except Exception:
                     config = None   # still profiles; no role is singled out
-                companies, observations, _ = await run_profile_stage(
-                    state, limit=200, config=config)
+                if not all:
+                    companies, observations, _ = await run_profile_stage(
+                        state, limit=200, config=config)
+                    _discovery_report = {
+                        "profiled_companies": companies,
+                        "profile_observations": observations,
+                    }
+                    return
+
+                companies = observations = failures = 0
+                errors: list[str] = []
+                stopped = ""
+                while True:
+                    if await state.get_setting("discovery_paused"):
+                        stopped = "stopped from dashboard"
+                        break
+                    before = await state.count_companies_needing_profile()
+                    if not before:
+                        break
+                    try:
+                        done, obs, _ = await run_profile_stage(
+                            state, limit=200, config=config)
+                    except Exception as exc:
+                        logger.exception("profile batch failed")
+                        errors.append(str(exc))
+                        failures += 1
+                        if failures >= 3:
+                            stopped = "failed 3 times in a row"
+                            break
+                        await asyncio.sleep(30)
+                        continue
+                    failures = 0
+                    companies += done
+                    observations += obs
+                    # Each read company is marked checked, so the count must fall.
+                    if not done or await state.count_companies_needing_profile() >= before:
+                        stopped = "no progress"
+                        break
                 _discovery_report = {
                     "profiled_companies": companies,
                     "profile_observations": observations,
+                    "remaining": await state.count_companies_needing_profile(),
+                    **({"stopped": stopped} if stopped else {}),
+                    **({"errors": errors[-3:]} if errors else {}),
                 }
             except Exception as exc:
                 logger.exception("profile run failed")
                 _discovery_report = {"errors": [str(exc)], "stopped": "failed"}
 
         global _discovery_kind
-        _discovery_kind = "profile"
+        if all:
+            await state.set_setting("discovery_paused", "")
+        _discovery_kind = "profile_all" if all else "profile"
         _discovery_report = None
         _discovery_task = asyncio.create_task(_go())
         return {"success": True, "pending": pending}

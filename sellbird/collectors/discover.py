@@ -21,7 +21,12 @@ already learned.
 """
 
 import asyncio
+import csv
+import io
+import json
+import os
 import time
+import zipfile
 import base64
 import logging
 import math
@@ -373,6 +378,8 @@ class Business:
     source_url: str = ""
     provider: str = ""
     raw_title: str = ""             # SERP evidence for junk filtering before normalization
+    students: int | None = None     # enrolment, from a school directory (NCES)
+    campuses: int | None = None     # schools in a district, from a school directory
 
     def identity(self) -> str:
         return self.domain or self.external_id
@@ -1460,10 +1467,353 @@ class ScavioSearch(ScavioProvider):
         return out
 
 
+class NcesSchools(DiscoveryProvider):
+    """Every US public school district and private school, from federal data.
+
+    Free, no account, no key. Built for K-12 selling, where a map or a web
+    search finds schools badly and a government directory finds them all.
+
+    * Public districts: the Urban Institute Education Data API (a mirror of
+      NCES's Common Core of Data) gives name, address, phone and current
+      enrolment. It has no website field, so the website comes from NCES's
+      own CCD district file (about 85% of districts list one), joined on the
+      district's LEAID.
+    * Private schools: NCES's Private School Survey file. It lists name,
+      address, phone and enrolment but no website, so each school's site is
+      looked up with TinyFish (free key) and remembered in a cache file.
+      Without a TinyFish key private schools are skipped.
+
+    A school or district with no website is never returned. Everything after
+    discovery reads the company's site, and the run records a company once:
+    saving a site-less row would stop its website ever being filled in later.
+
+    Which segment a query covers comes from its phrase (see ``segments``);
+    which states from its place ("Denver, CO", "Colorado", "United States").
+    ``limit`` applies per state, largest first.
+    """
+
+    key = "nces"
+    label = "US schools (NCES + Urban Institute)"
+    kind = "listings"
+    needs_coordinates = False
+    blurb = ("Every US public school district and private school from federal "
+             "data: name, address, phone, enrolment and website. Free, no key. "
+             "Built for K-12.")
+    cost_note = "free"
+    free_tier = "unlimited (public federal data)"
+    signup_url = "https://educationdata.urban.org/documentation/"
+    env_keys = ()
+    caveat = ("US only. Public districts need nothing else. Private schools have "
+              "no website in the federal file, so Sellbird looks each one up with "
+              "TinyFish (500 searches an hour): set TINYFISH_API_KEY, and big runs "
+              "finish over several hours because lookups are remembered. Results "
+              "per query are per state, largest first.")
+
+    URBAN_DISTRICTS = "https://educationdata.urban.org/api/v1/school-districts/ccd/directory/{year}/"
+    # Newest first. A year the API has not published yet answers 200 with no
+    # results (2025 and 2026 do today), so it falls through to the next one
+    # and new data is picked up without a code change.
+    URBAN_YEARS = (2026, 2025, 2024, 2023, 2022)
+    # Regular, component-of-supervisory-union and independent charter districts.
+    # Not service agencies, state-run agencies or specialised districts.
+    DISTRICT_TYPES = (1, 2, 7)
+    LEA_FILE = "https://nces.ed.gov/ccd/data/zip/ccd_lea_029_2223_w_1a_083023.zip"
+    PSS_FILE = "https://nces.ed.gov/surveys/pss/zip/pss2122_pu_csv.zip"
+    FILE_MAX_AGE = 90 * 86400          # these files change once a year
+    MAX_LOOKUPS_PER_STATE = 200
+
+    _US_NAMES = ("united states", "united states of america", "usa", "us", "u.s.",
+                 "america", "")
+    _PRIVATE = re.compile(r"private|independent|catholic|episcopal|faith|parochial|"
+                          r"christian|montessori|boarding|day school", re.I)
+    _PUBLIC = re.compile(r"public|district|charter", re.I)
+    _ABROAD = re.compile(r"international|\buk\b|united kingdom|europe|safeguarding|"
+                         r"canada|asia|south america|africa|australia", re.I)
+    # Sites that describe a school without being its site.
+    _NOT_THE_SITE = re.compile(
+        r"(^|\.)(niche|greatschools|privateschoolreview|publicschoolreview|usnews|"
+        r"schooldigger|cappex|yelp|facebook|instagram|linkedin|twitter|x|youtube|"
+        r"tiktok|pinterest|mapquest|yellowpages|bbb|manta|"
+        r"tuitionsolutions|peterson|boardingschoolreview|ratemyteachers|"
+        r"schoolbug|findprivateschools|educationbug|localschooldirectory|"
+        r"patch|nextdoor|chamberofcommerce|zoominfo|dnb|buzzfile|opencorporates)\.",
+        re.I)
+    _GENERIC = {"school", "schools", "academy", "christian", "catholic", "church",
+                "saint", "the", "and", "for", "preparatory", "prep", "private",
+                "montessori", "learning", "center", "centre", "education",
+                "elementary", "high", "middle", "junior", "senior", "community",
+                "lutheran", "baptist", "day", "early", "childhood", "charter",
+                "episcopal", "methodist", "parochial", "country", "institute"}
+
+    def __init__(self):
+        self._pss: tuple[float, dict[str, list[dict]]] | None = None   # (mtime, by state)
+        self._leas: tuple[float, dict[str, str]] | None = None          # (mtime, leaid -> site)
+
+    # ── what to look for ──────────────────────────────────────────────
+
+    @classmethod
+    def states(cls, place: str) -> list[str]:
+        """"Denver, CO" -> ["CO"]; "United States" or "" -> every state;
+        a non-US place -> []."""
+        text = (place or "").strip()
+        if text.lower() in cls._US_NAMES:
+            return list(US_STATES)
+        found: list[str] = []
+        low = text.lower()
+        if re.search(r"\bwashington,?\s*(dc|d\.c\.)", low):
+            found.append("DC")           # not Washington state
+            low = re.sub(r"\bwashington,?\s*(dc|d\.c\.)", " ", low)
+        # Longest names first, and blank out each match, so "West Virginia"
+        # is not also read as "Virginia".
+        for name_l in sorted(_US_STATE_NAMES, key=len, reverse=True):
+            if re.search(rf"\b{re.escape(name_l)}\b", low):
+                low = re.sub(rf"\b{re.escape(name_l)}\b", " ", low)
+                found.append(next(a for a, n in US_STATES.items() if n.lower() == name_l))
+        if re.search(r"\bdc\b|\bd\.c\.", low) and "DC" not in found:
+            found.append("DC")
+        for tok in re.findall(r"\b[A-Z]{2}\b", text):
+            if tok in US_STATES and tok not in found:
+                found.append(tok)
+        return found
+
+    @classmethod
+    def segments(cls, term: str) -> tuple[bool, bool]:
+        """(public districts, private schools) a phrase asks for."""
+        if cls._ABROAD.search(term or ""):
+            return (False, False)
+        if cls._PRIVATE.search(term or ""):
+            return (False, True)
+        if cls._PUBLIC.search(term or ""):
+            return (True, False)
+        return (True, True)
+
+    # ── files and cache ───────────────────────────────────────────────
+
+    def cache_dir(self):
+        from sellbird.paths import PROJECT_ROOT
+        path = PROJECT_ROOT / "data" / "cache" / "nces"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    async def _file(self, client: httpx.AsyncClient, url: str):
+        """Download a federal data file once, then reuse it for 90 days."""
+        path = self.cache_dir() / url.rsplit("/", 1)[-1]
+        if path.exists() and time.time() - path.stat().st_mtime < self.FILE_MAX_AGE:
+            return path
+        try:
+            r = await client.get(url, timeout=httpx.Timeout(10.0, read=180.0))
+            r.raise_for_status()
+            if not r.content.startswith(b"PK"):
+                raise RuntimeError("not a zip file")
+        except Exception as e:
+            if path.exists():              # an old copy beats none
+                return path
+            raise RuntimeError(f"could not download {url}: {e}") from e
+        tmp = path.with_suffix(".part")
+        tmp.write_bytes(r.content)
+        os.replace(tmp, path)
+        return path
+
+    @staticmethod
+    def _csv_rows(path):
+        with zipfile.ZipFile(path) as zf:
+            name = next(n for n in zf.namelist() if n.lower().endswith(".csv"))
+            text = zf.read(name).decode("latin-1")     # NCES files are not UTF-8
+        yield from csv.DictReader(io.StringIO(text, newline=""))
+
+    @staticmethod
+    def _site(value: str) -> str:
+        value = (value or "").strip()
+        if value.upper() in ("", "N", "M", "-", "–", "N/A", "NONE") or "." not in value:
+            return ""
+        return value if value.lower().startswith("http") else f"http://{value}"
+
+    async def _lea_sites(self, client) -> dict[str, str]:
+        path = await self._file(client, self.LEA_FILE)
+        mtime = path.stat().st_mtime
+        if self._leas is None or self._leas[0] != mtime:
+            sites = await asyncio.to_thread(lambda: {
+                row["LEAID"].strip(): self._site(row.get("WEBSITE", ""))
+                for row in self._csv_rows(path)})
+            self._leas = (mtime, sites)
+        return self._leas[1]
+
+    async def _private_by_state(self, client) -> dict[str, list[dict]]:
+        path = await self._file(client, self.PSS_FILE)
+        mtime = path.stat().st_mtime
+        if self._pss is None or self._pss[0] != mtime:
+            def load():
+                by_state: dict[str, list[dict]] = {}
+                for row in self._csv_rows(path):
+                    if row.get("LEVEL", "").strip() not in ("1", "2", "3"):
+                        continue          # pre-K and other, not K-12
+                    try:
+                        students = max(0, int(row.get("NUMSTUDS") or 0))
+                    except ValueError:
+                        students = 0
+                    by_state.setdefault(row["PSTABB"].strip(), []).append({
+                        "id": row["PPIN"].strip(), "name": row["PINST"].strip(),
+                        "street": row["PADDRS"].strip(), "city": row["PCITY"].strip(),
+                        "state": row["PSTABB"].strip(), "zip": row["PZIP"].strip(),
+                        "phone": row["PPHONE"].strip(), "students": students})
+                return by_state
+            self._pss = (mtime, await asyncio.to_thread(load))
+        return self._pss[1]
+
+    def _lookup_cache(self) -> tuple[object, dict[str, str]]:
+        path = self.cache_dir() / "private_websites.json"
+        try:
+            return path, json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return path, {}
+
+    # ── public districts ──────────────────────────────────────────────
+
+    async def _districts(self, client, st: str) -> list[Business]:
+        rows: list[dict] = []
+        for year in self.URBAN_YEARS:
+            url = self.URBAN_DISTRICTS.format(year=year)
+            params: dict | None = {"state_location": st}
+            while url:
+                r = await client.get(url, params=params)
+                if r.status_code == 404:
+                    rows = []
+                    break
+                r.raise_for_status()
+                data = r.json()
+                rows.extend(data.get("results") or [])
+                url, params = data.get("next"), None
+            if rows:
+                break
+        sites = await self._lea_sites(client)
+        out = []
+        for row in sorted(rows, key=lambda x: -(x.get("enrollment") or 0)):
+            if row.get("agency_type") not in self.DISTRICT_TYPES or (row.get("enrollment") or 0) < 1:
+                continue
+            site = sites.get(str(row.get("leaid") or "").strip(), "")
+            if not site:
+                continue
+            city = (row.get("city_location") or "").title()
+            out.append(Business(
+                name=(row.get("lea_name") or "").strip(),
+                domain=normalize_domain(site), website=site,
+                phone=row.get("phone") or "",
+                address=", ".join(x for x in (
+                    (row.get("street_location") or "").title(), city,
+                    f"{st} {row.get('zip_location') or ''}".strip()) if x),
+                location=f"{city}, {st}",
+                has_website=True,
+                students=int(row.get("enrollment") or 0),
+                campuses=row.get("number_of_schools"),
+                external_id=f"nces:lea:{row.get('leaid')}",
+                source_url=f"https://nces.ed.gov/ccd/districtsearch/district_detail.asp?ID2={row.get('leaid')}",
+                provider=self.key))
+        return out
+
+    # ── private schools ───────────────────────────────────────────────
+
+    def _is_its_site(self, name: str, city: str, hit: Business) -> bool:
+        if not hit.domain or is_junk(hit.domain, hit.raw_title) or self._NOT_THE_SITE.search(hit.domain):
+            return False
+        tokens = [w for w in re.findall(r"[a-z]{4,}", name.lower()) if w not in self._GENERIC]
+        if not tokens:
+            return False
+        # The school's own name must be in its address. A title match alone
+        # lets directory pages that mention the school through.
+        compact = re.sub(r"[^a-z]", "", hit.domain.lower())
+        return any(t in compact for t in tokens)
+
+    async def _private(self, client, env, st: str, limit: int) -> list[Business]:
+        schools = (await self._private_by_state(client)).get(st, [])
+        cache_path, cache = self._lookup_cache()
+        have_key = bool(env.get("tinyfish_api_key", "").strip())
+        tinyfish = PROVIDERS["tinyfish"]
+        out: list[Business] = []
+        lookups = 0
+        dirty = False
+        try:
+            for s in sorted(schools, key=lambda x: -x["students"]):
+                if len(out) >= limit or lookups >= self.MAX_LOOKUPS_PER_STATE:
+                    break
+                site = cache.get(s["id"])
+                city = s["city"].title()
+                if site is None:
+                    if not have_key:
+                        self.last_error = ("private schools need TINYFISH_API_KEY in .env "
+                                           "to find their websites")
+                        break
+                    lookups += 1
+                    try:
+                        hits = await tinyfish.fetch(client, env, DiscoveryQuery(
+                            term=f'"{s["name"].title()}"', location=f"{city} {st}", depth=10))
+                    except ProviderExhausted as e:
+                        self.stop_reason = str(e)
+                        break
+                    hit = next((h for h in hits if self._is_its_site(s["name"], city, h)), None)
+                    # The home page, not whichever inner page the search found.
+                    site = f"https://{hit.domain}" if hit else ""
+                    cache[s["id"]] = site          # "" = looked, not found
+                    dirty = True
+                if not site:
+                    continue
+                out.append(Business(
+                    name=s["name"].title(), domain=normalize_domain(site), website=site,
+                    phone=s["phone"],
+                    address=", ".join(x for x in (s["street"].title(), city,
+                                                  f"{st} {s['zip']}".strip()) if x),
+                    location=f"{city}, {st}",
+                    has_website=True, students=s["students"],
+                    external_id=f"nces:pss:{s['id']}",
+                    source_url="https://nces.ed.gov/surveys/pss/privateschoolsearch/",
+                    provider=self.key))
+        finally:
+            if dirty:
+                tmp = cache_path.with_suffix(".part")
+                tmp.write_text(json.dumps(cache), encoding="utf-8")
+                os.replace(tmp, cache_path)
+        return out
+
+    # ── the query ─────────────────────────────────────────────────────
+
+    async def fetch(self, client, env, query):
+        want_public, want_private = self.segments(query.term)
+        out: list[Business] = []
+        failed: list[str] = []
+        states = self.states(query.location)
+        for st in states:
+            # One slow or failing state must not throw away the others: an
+            # all-states query is 51 requests, and a single timeout used to
+            # fail the lot. Each state gets a second try, then is reported.
+            for attempt in (1, 2):
+                try:
+                    found: list[Business] = []
+                    if want_public:
+                        found.extend((await self._districts(client, st))[:query.limit])
+                    if want_private:
+                        found.extend(await self._private(client, env, st, query.limit))
+                    out.extend(found)
+                    break
+                except (httpx.HTTPError, RuntimeError, ValueError) as e:
+                    if attempt == 1:
+                        await asyncio.sleep(2)
+                        continue
+                    # str(ReadTimeout()) is empty, so name the error type.
+                    failed.append(f"{st}: {type(e).__name__} {e}".strip())
+            if self.stop_reason:
+                break
+        if failed and len(failed) == len(states):
+            raise RuntimeError("; ".join(failed[:3]))
+        if failed:
+            self.last_error = (f"{len(failed)} of {len(states)} states failed and were "
+                               f"skipped ({'; '.join(failed[:3])}). Run again to fill them in.")
+        return out
+
+
 PROVIDERS: dict[str, DiscoveryProvider] = {
     p.key: p for p in (
         OpenStreetMap(),
         TinyFish(),
+        NcesSchools(),
         DataForSEOListings(),
         DataForSEOSerp(),
         DataForSEOMaps(),
@@ -1978,6 +2328,10 @@ def _observations(biz: Business, company_id: str, confirmed: set[str],
         add("REVIEW_RATING", num=float(biz.rating))
     if biz.review_count is not None:
         add("REVIEW_COUNT", num=float(biz.review_count))
+    if biz.students is not None:
+        add("ENROLLMENT", num=float(biz.students))
+    if biz.campuses is not None:
+        add("SCHOOL_COUNT", num=float(biz.campuses))
     if query is not None and query.preset == "yc":
         # The search matched "backed by Y Combinator" on a page of their own
         # site (third-party sites are filtered out above). Short of reading

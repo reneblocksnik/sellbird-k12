@@ -22,6 +22,23 @@ minor versions can still change behaviour.
   made `send_campaign` the cycle's job, which deployed nothing, so the Scout
   and the Writer never ran until the inbox was fixed. A read hold now counts
   as held, like the sending kill switch.
+- US schools source: companies now get the search phrase (an `icp.industries` entry) as their
+  industry, so the fit score's sector match recognises them. Enrolment stays its own signal.
+  `scripts/repair_nces_industry.py` repairs rows stored before (dry run by default, `--apply`).
+- Reading websites now takes the newest discovery first among never-read companies.
+
+### Added
+- **US schools discovery source (`nces`).** Free, no key. Finds every US public school
+  district (Urban Institute Education Data API, websites from the NCES CCD district file)
+  and private school (NCES Private School Survey; websites looked up with TinyFish and
+  cached in `data/cache/nces/`). Built for K-12 selling.
+- **K-12 signals**: `ENROLLMENT` and `SCHOOL_COUNT` (from the US schools source), and
+  `K12_INCUMBENT_VENDOR`, `ONE_TO_ONE_DEVICES`, `SAFETY_TECH_RFP` (read from a school's
+  own homepage, technology page and purchasing page). All start as proposed: confirm them
+  on the Signals screen. They also feed the buying-signal part of the fit score.
+- **Read all** (Find businesses → Read websites): keeps reading sites 200 at a time until
+  none are left, instead of one batch per click. Stop button works between batches; a failed
+  batch is retried after 30 s (three in a row end the run); it stops if the count stops falling.
 
 ## [0.5.0] - 2026-11-24
 

@@ -29,6 +29,16 @@ It runs on your own machine, and by default nothing goes out until you approve i
 
 > **[Harvey is now Sellbird.](https://sellbird.ai/harvey/)** Same project, same history, new name. Already running Harvey? Your setup carries over: see [Upgrading from Harvey](#upgrading-from-harvey).
 
+## K-12 fork: what was added
+
+This fork aims Sellbird at K-12 schools (Blocksi filtering, monitoring and safety).
+
+- **US schools source (`nces`)**: free, no key. Every US public district (Urban Institute Education Data API, websites from the NCES district file) and private school (NCES Private School Survey, websites found with TinyFish and cached in `data/cache/nces/`).
+- **K-12 signals**: `ENROLLMENT`, `SCHOOL_COUNT`, `K12_INCUMBENT_VENDOR`, `ONE_TO_ONE_DEVICES`, `SAFETY_TECH_RFP`. They feed the fit score's buying signal. Confirm them on the Signals screen.
+- **Read all**: reads websites 200 at a time until none are left; Stop works between batches. Never-read companies go newest first.
+- **Fit score fix**: schools now get the sector points (`scripts/repair_nces_industry.py` repairs older rows).
+- Details: [CHANGELOG](CHANGELOG.md) and [docs/signals-and-pipeline.md](docs/signals-and-pipeline.md).
+
 **New releases, features and the roadmap go out first on X: [follow @sellbirdagent](https://x.com/sellbirdagent).**
 
 Coming soon: a hosted version of Sellbird, at sellbird.ai.

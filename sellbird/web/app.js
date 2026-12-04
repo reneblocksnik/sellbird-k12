@@ -349,7 +349,7 @@ const SOURCE_LABELS = {
   scraped_mailto: 'Published address', hunter_domain_search: 'Hunter', linkedin_search: 'LinkedIn',
   job_board: 'Job board', web_search: 'Web search', company_inbox: 'Company inbox',
   osm: 'OpenStreetMap', dataforseo_listings: 'DataForSEO', dataforseo_serp: 'DataForSEO SERP', dataforseo_maps: 'DataForSEO Maps',
-  serper: 'Serper', tinyfish: 'TinyFish', scavio_maps: 'Scavio Maps', scavio_search: 'Scavio Search',
+  serper: 'Serper', tinyfish: 'TinyFish', nces: 'US Schools (NCES)', scavio_maps: 'Scavio Maps', scavio_search: 'Scavio Search',
 };
 function sourceLabel(s) {
   if (!s) return '';
@@ -1298,7 +1298,7 @@ async function loadDiscoverProviders() {
   }).join('') + '</div>';
 
   const running = data.running;
-  // Reading sites can't be stopped part-way; only a discovery run can.
+  // One batch of sites can't be stopped part-way; discovery and "Read all" can.
   document.getElementById('disc-stop').style.display = running && data.running_kind !== 'profile' ? '' : 'none';
   renderProfileCard(data.unprofiled || 0, running);
   if (running && !_discoverPoll) {
@@ -1310,7 +1310,7 @@ async function loadDiscoverProviders() {
     const btn = document.getElementById('disc-run');
     btn.disabled = true;
     btn.textContent = 'Estimate first';
-    showToast(data.running_kind === 'profile' ? 'Finished reading websites.' : 'Discovery finished.', 'success');
+    showToast((data.running_kind || '').startsWith('profile') ? 'Finished reading websites.' : 'Discovery finished.', 'success');
   }
   renderDiscoverResult(data.last_report, running);
 }
@@ -1403,17 +1403,21 @@ function renderProfileCard(pending, running) {
   el.innerHTML = '<div class="subhead">Read websites</div><div class="w"><div class="row">' +
     '<div class="grow"><p class="t">' + pending + ' compan' + (pending === 1 ? 'y' : 'ies') +
     ' not looked at yet</p><p class="s">Free, no account needed. Sellbird reads each site for ' +
-    'who their agency is, what they are missing, and whether they run ads. Up to 200 per run.</p></div>' +
+    'who their agency is, what they are missing, and whether they run ads. "Read their sites" does up to 200; ' +
+    '"Read all" keeps going, 200 at a time, until every site is read. Stop it any time.</p></div>' +
     '<button class="btn btn-primary btn-sm rowbtn" onclick="runProfile(this)"' + (running ? ' disabled' : '') + '>' +
-    (running ? 'Busy…' : 'Read their sites') + '</button></div></div>';
+    (running ? 'Busy…' : 'Read their sites') + '</button>' +
+    '<button class="btn btn-sm rowbtn" onclick="runProfile(this, true)"' + (running ? ' disabled' : '') + '>' +
+    'Read all</button></div></div>';
 }
 
-async function runProfile(btn) {
+async function runProfile(btn, all) {
   btn.disabled = true;
   btn.textContent = 'Starting…';
-  const data = await api('/api/profile/run', {method: 'POST'});
+  const data = await api('/api/profile/run' + (all ? '?all=1' : ''), {method: 'POST'});
   if (data && data.success) {
-    showToast(data.pending ? 'Reading ' + Math.min(data.pending, 200) + ' websites.' : 'Every site is already read.', 'success');
+    showToast(data.pending ? (all ? 'Reading all ' + data.pending + ' websites. Use Stop to end it.'
+      : 'Reading ' + Math.min(data.pending, 200) + ' websites.') : 'Every site is already read.', 'success');
     if (data.pending && !_discoverPoll) _discoverPoll = setInterval(loadDiscoverProviders, 4000);
   } else {
     showToast(failMsg(data, 'Could not start.'), 'error');
@@ -1440,6 +1444,7 @@ function renderDiscoverResult(report, running) {
     el.innerHTML = '<div class="subhead">Last run</div><div class="stats-grid">' +
       stat('Websites read', report.profiled_companies || 0, 'accent') +
       stat('Facts recorded', report.profile_observations || 0) +
+      (report.remaining !== undefined ? stat('Still to read', report.remaining) : '') +
       stat('Cost', 'free') + '</div>' +
       (report.stopped ? '<div class="test-result error" style="margin-top:14px">Stopped early: ' + escHtml(report.stopped) + '</div>' : '');
     return;
