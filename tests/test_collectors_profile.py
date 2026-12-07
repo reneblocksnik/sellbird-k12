@@ -302,3 +302,54 @@ def test_school_page_headings_are_not_people():
     people = collector().detect_people(html)
     assert [p["full_name"] for p in people] == ["Maria Lopez"]
     assert people[0]["is_decision_maker"] is True
+
+
+@pytest.mark.asyncio
+async def test_sites_are_read_in_parallel_but_one_domain_at_a_time(monkeypatch):
+    import asyncio
+
+    class FakeState:
+        async def mark_company_profiled(self, _id): pass
+        async def add_observations(self, obs, run_id=""): return len(obs)
+
+    c = ProfileCollector(FakeState(), set())
+    live, peak, per_domain, worst = 0, 0, {}, 0
+    real_sleep = asyncio.sleep
+
+    async def fake_profile(company_id, domain):
+        nonlocal live, peak, worst
+        live += 1
+        per_domain[domain] = per_domain.get(domain, 0) + 1
+        peak, worst = max(peak, live), max(worst, per_domain[domain])
+        await real_sleep(0.05)
+        per_domain[domain] -= 1
+        live -= 1
+        return [{"signal_code": "X"}]
+
+    monkeypatch.setattr(c, "profile_company", fake_profile)
+    monkeypatch.setattr("sellbird.collectors.profile.asyncio.sleep", lambda s: real_sleep(0))
+    companies = [{"id": str(i), "domain": f"s{i}.org"} for i in range(12)]
+    companies += [{"id": "dup", "domain": "s0.org"}, {"id": "dup2", "domain": "www.s0.org"}]
+    assert await c.run(companies, concurrency=4) == 14
+    assert 1 < peak <= 4 and worst == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_check_ends_a_run_between_sites(monkeypatch):
+    class FakeState:
+        async def mark_company_profiled(self, _id): pass
+        async def add_observations(self, obs, run_id=""): return len(obs)
+
+    c = ProfileCollector(FakeState(), set())
+    seen = []
+
+    async def fake_profile(company_id, domain):
+        seen.append(domain)
+        return []
+
+    async def stop():
+        return len(seen) >= 3
+
+    monkeypatch.setattr(c, "profile_company", fake_profile)
+    await c.run([{"id": str(i), "domain": f"s{i}.org"} for i in range(10)], concurrency=1, should_stop=stop)
+    assert len(seen) == 3

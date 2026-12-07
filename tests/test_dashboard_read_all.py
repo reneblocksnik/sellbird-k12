@@ -38,7 +38,7 @@ class Queue:
     async def count(self, _self=None, stale_days=90):
         return self.pending
 
-    async def stage(self, state, limit=100, stale_days=90, config=None):
+    async def stage(self, state, limit=100, stale_days=90, config=None, concurrency=1, should_stop=None):
         if self.fail_first:
             self.fail_first -= 1
             raise RuntimeError("boom")

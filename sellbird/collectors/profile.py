@@ -1413,36 +1413,59 @@ class ProfileCollector:
         except Exception as e:
             logger.debug(f"mark_company_profiled failed for {company_id}: {e}")
 
-    async def run(self, companies: list[dict], run_id: str = "") -> int:
+    async def run(self, companies: list[dict], run_id: str = "",
+                  concurrency: int = 1, should_stop=None) -> int:
         """Profile many businesses, flushing observations after each one.
 
         Flush-per-item is deliberate: the observations are the asset, and a
-        long run that dies must not take them with it.
+        long run that dies must not take them with it. ``concurrency`` sites
+        are read at once (each is its own server, so no server sees more than
+        one reader; two companies on the same domain are never read together).
+        ``should_stop`` is an optional async callable: when it returns
+        something truthy no further company is started.
         """
         total = 0
-        for company in companies:
+        queue = list(companies)
+        domain_locks: dict[str, asyncio.Lock] = {}
+
+        async def one(company: dict) -> int:
             domain = (company.get("domain") or "").strip()
             if not domain:
-                continue
-            try:
-                obs = await self.profile_company(company["id"], domain)
-            except Exception as e:
-                logger.warning(f"profile failed for {domain}: {e}")
+                return 0
+            key = domain.lower().removeprefix("www.")
+            async with domain_locks.setdefault(key, asyncio.Lock()):
+                try:
+                    obs = await self.profile_company(company["id"], domain)
+                except Exception as e:
+                    logger.warning(f"profile failed for {domain}: {e}")
+                    await self._mark_checked(company["id"])
+                    return 0
+                # Marked regardless of outcome — an unreachable site still counts
+                # as checked, or the same handful gets retried every cycle
+                # forever instead of rotating through the rest of the backlog.
                 await self._mark_checked(company["id"])
-                continue
-            # Marked regardless of outcome — an unreachable site still counts
-            # as checked, or the same handful gets retried every cycle
-            # forever instead of rotating through the rest of the backlog.
-            await self._mark_checked(company["id"])
-            await self._improve_name(company, domain)
-            if obs:
-                total += await self.state.add_observations(obs, run_id=run_id)
-                logger.info(f"profile: {domain} → {len(obs)} observation(s)")
-            await asyncio.sleep(random.uniform(0.4, 1.2))
+                await self._improve_name(company, domain)
+                added = 0
+                if obs:
+                    added = await self.state.add_observations(obs, run_id=run_id)
+                    logger.info(f"profile: {domain} → {len(obs)} observation(s)")
+                await asyncio.sleep(random.uniform(0.4, 1.2))
+                return added
+
+        async def worker():
+            nonlocal total
+            while queue:
+                if should_stop is not None and await should_stop():
+                    return
+                added = await one(queue.pop(0))
+                total += added      # not `total += await ...`: that reads total before the await
+
+        await asyncio.gather(*(worker() for _ in range(max(1, int(concurrency)))))
         return total
 
 
-async def profile_companies(state, companies: list[dict], config=None) -> tuple[int, str]:
+async def profile_companies(state, companies: list[dict], config=None,
+                            concurrency: int = 1, should_stop=None) -> tuple[int, str]:
     """Convenience entry point: opens a run, profiles, closes the run.
 
     ``config`` supplies the roles that count as hiring intent
@@ -1462,7 +1485,8 @@ async def profile_companies(state, companies: list[dict], config=None) -> tuple[
     try:
         keywords = role_keywords(getattr(config, "icp", None))
         async with ProfileCollector(state, confirmed, role_keywords=keywords) as collector:
-            n = await collector.run(companies, run_id=run_id)
+            n = await collector.run(companies, run_id=run_id,
+                                    concurrency=concurrency, should_stop=should_stop)
         await state.finish_run(run_id, records=n, cost_usd=0.0)
         return n, run_id
     except Exception as e:

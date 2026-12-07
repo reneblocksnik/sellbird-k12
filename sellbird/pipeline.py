@@ -61,6 +61,8 @@ async def run_profile_stage(
     limit: int = 100,
     stale_days: int = PROFILE_STALE_DAYS,
     config=None,
+    concurrency: int = 1,
+    should_stop=None,
 ) -> tuple[int, int, str]:
     """Profile whatever currently needs it.
 
@@ -77,7 +79,8 @@ async def run_profile_stage(
         return 0, 0, ""
 
     logger.info("profile: %d companies need a look", len(pending))
-    observations, run_id = await profile_companies(state, pending, config=config)
+    observations, run_id = await profile_companies(
+        state, pending, config=config, concurrency=concurrency, should_stop=should_stop)
     return len(pending), observations, run_id
 
 

@@ -361,7 +361,7 @@ async def test_profile_companies_takes_keywords_from_the_config(state, monkeypat
     await state.set_signal_status("HIRING_ROLE", "confirmed")
     seen = {}
 
-    async def fake_run(self, companies, run_id=""):
+    async def fake_run(self, companies, run_id="", **_):
         seen["keywords"] = self.role_keywords
         return 0
 

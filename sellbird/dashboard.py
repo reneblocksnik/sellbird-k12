@@ -3718,6 +3718,7 @@ async def get_activity():
 
 _discovery_task: asyncio.Task | None = None
 _discovery_report: dict | None = None
+PROFILE_WORKERS = 8   # websites read at once from the dashboard
 _discovery_kind = "discover"   # or "profile" (one batch, no stop) or "profile_all" (stoppable)
 
 
@@ -3887,7 +3888,7 @@ async def start_profile(all: bool = False):
                     config = None   # still profiles; no role is singled out
                 if not all:
                     companies, observations, _ = await run_profile_stage(
-                        state, limit=200, config=config)
+                        state, limit=200, config=config, concurrency=PROFILE_WORKERS)
                     _discovery_report = {
                         "profiled_companies": companies,
                         "profile_observations": observations,
@@ -3897,8 +3898,13 @@ async def start_profile(all: bool = False):
                 companies = observations = failures = 0
                 errors: list[str] = []
                 stopped = ""
+
+                async def stop_requested():
+                    # The Stop button; checked before each site, not only each batch.
+                    return await state.get_setting("discovery_paused")
+
                 while True:
-                    if await state.get_setting("discovery_paused"):
+                    if await stop_requested():
                         stopped = "stopped from dashboard"
                         break
                     before = await state.count_companies_needing_profile()
@@ -3906,7 +3912,8 @@ async def start_profile(all: bool = False):
                         break
                     try:
                         done, obs, _ = await run_profile_stage(
-                            state, limit=200, config=config)
+                            state, limit=200, config=config, concurrency=PROFILE_WORKERS,
+                            should_stop=stop_requested)
                     except Exception as exc:
                         logger.exception("profile batch failed")
                         errors.append(str(exc))
