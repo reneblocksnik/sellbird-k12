@@ -32,7 +32,8 @@ def test_status_follows_what_sellbird_did(prospects, outbox, expect):
 
 def test_reasons_say_why_nothing_went_out():
     assert "risky" in company_status(CO, [p("risky")], [], [], [])[1]
-    assert "no valid email" in company_status(CO, [p("guess")], [], [], [])[1]
+    assert "not published" in company_status(CO, [p("guess")], [], [], [])[1]
+    assert "not published" in company_status(CO, [p("none")], [], [], [])[1]
     form = [{"signal_code": "CONTACT_FORM_URL", "value_text": "https://acme.example/contact"}]
     why = company_status({**CO, "prospects_checked_at": "x"}, [], [], form, [])[1]
     assert "no named person" in why and "Contact form available" in why

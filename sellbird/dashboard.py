@@ -2947,7 +2947,7 @@ async def outbox_edit(item_id: str, request: Request):
 # A hand send is only offered to someone Sellbird could still email: never to
 # someone who replied, opted out, bounced or was already contacted.
 HAND_SENDABLE_STATUSES = ("new", "queued")
-HAND_SENDABLE_EMAIL = ("verified", "risky")
+HAND_SENDABLE_EMAIL = ("verified", "published", "risky")
 
 
 def _sellbird_can_send() -> bool:
@@ -3980,6 +3980,7 @@ async def start_contact_search(all: bool = False):
         async def _go():
             global _discovery_report
             checked = people = failures = 0
+            found: dict[str, int] = {}
             errors: list[str] = []
             stopped = ""
             try:
@@ -3992,6 +3993,8 @@ async def start_contact_search(all: bool = False):
                         break
                     try:
                         people += await scout.find_contacts(limit=50)
+                        for key, n in getattr(scout, "contact_stats", {}).items():
+                            found[key] = found.get(key, 0) + n
                     except Exception as exc:
                         logger.exception("contact search batch failed")
                         errors.append(str(exc))
@@ -4016,6 +4019,9 @@ async def start_contact_search(all: bool = False):
             _discovery_report = {
                 "contacts_checked": checked,
                 "new_people": people,
+                # What the visits found: people with a published address, named
+                # people without one, sites that refused us, sites naming nobody.
+                "found": found,
                 "remaining": await state.count_companies_needing_prospects(profiled_only=True),
                 **({"stopped": stopped} if stopped else {}),
                 **({"errors": errors[-3:]} if errors else {}),
@@ -4108,9 +4114,9 @@ async def get_live_status():
         k = (p.get("email_status") or "guess").lower()
         by_status[k] = by_status.get(k, 0) + 1
     deliverable = {p["id"] for p in with_email
-                   if (p.get("email_status") or "") in ("verified", "risky")}
+                   if (p.get("email_status") or "") in ("verified", "published", "risky")}
     unconfirmed = sum(n for k, n in by_status.items()
-                      if k not in ("verified", "risky", "invalid"))
+                      if k not in ("verified", "published", "risky", "invalid"))
 
     # Drafts are counted per person, not per campaign: one campaign can cover many.
     drafted: set[str] = set()
@@ -4194,7 +4200,8 @@ async def get_live_status():
         step("Find emails", checked, profiled, finding_emails,
              f"{checked} of {profiled} checked · {len(with_email)} emails found"),
         step("Check emails are real", len(with_email) - unconfirmed, len(with_email), False,
-             f"{by_status.get('verified', 0)} verified · {by_status.get('risky', 0)} risky · "
+             f"{by_status.get('verified', 0)} verified · {by_status.get('published', 0)} published · "
+             f"{by_status.get('risky', 0)} risky · "
              f"{unconfirmed} not confirmed"
              + (f" · {by_status['invalid']} bad" if by_status.get("invalid") else "")),
         step("Write first emails", len(drafted), len(deliverable | drafted), False,

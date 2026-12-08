@@ -74,6 +74,11 @@ class ICPConfig(BaseModel):
     # hiring a "Head of Growth" is buying growth tooling). Empty → falls back
     # to `titles`. Used for careers-page scanning and job-board discovery.
     hiring_signals: list[str] = []
+    # People and companies to leave out: phrases (whole words, any case) or
+    # /regular expressions/, matched against a person's name, title and
+    # company. For anything the built-in page-furniture rules miss, e.g.
+    #   exclude: ["Catholic School Finder", "/^board\\b/"]
+    exclude: list[str] = []
     # Discovery needs a radius, not a place name. Maps each entry in
     # `geography` to "lat,lng,radius_km" — e.g.
     #   "Denver, CO": "39.7392,-104.9903,50"

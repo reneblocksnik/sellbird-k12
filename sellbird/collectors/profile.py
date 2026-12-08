@@ -167,7 +167,7 @@ def nfc(text: str) -> str:
 # Firstname-Lastname regex and become contacts — the single most common
 # failure mode when scraping team pages.
 NON_NAME_WORDS = frozenset("""
-service services repair repairs roofing roof roofs contractor contracting
+say something service services repair repairs roofing roof roofs contractor contracting
 commercial residential industrial storm damage restoration installation
 history about contact quote quotes estimate estimates free request get call
 learn more read view our their your team staff careers jobs home page site
@@ -186,6 +186,16 @@ school schools safety teacher teachers stories partner readings daily editor stu
 human resources executive assistant secretary kitchen education academics academic curriculum
 athletics admissions programs program calendar lunch parents students student alumni giving
 donate department counseling mission vision values entitlement grants
+district districts profile finance monday tuesday wednesday thursday friday fridays saturday sunday
+strategic plan plans administrative structure current report reports librarian policies guiding
+principles bio bios vlog vlogs podcast newsletter newsletters superintendent superintendents
+principal principals director directors president presidents chief officer officers coordinator
+coordinators manager managers leadership resources office offices committee committees budget
+budgets forms handbook handbooks enrollment registration transportation nutrition health wellness
+special enrichment initiative initiatives overview facts data results performance accountability
+transparency employment opportunities opportunity portal login family families announcements
+alerts closings weather info information technology help support helpdesk accreditation
+accessibility feedback survey surveys directory directories boards trustees trustee
 chauffage climatisation ventilation refrigeration thermopompe thermopompes
 climatiseur climatiseurs fournaise fournaises plomberie electricite toiture
 entretien reparation reparations urgence soumission soumissions estimation

@@ -8,7 +8,7 @@ the moment it changes.
     sector match      20  the company's industry is one of icp.industries
     decision maker    30  a contact whose title matches icp.titles
                           (15 for another named person, 5 for a general inbox)
-    reachable         25  best email: verified 25, risky 12, guess 5;
+    reachable         25  best email: verified or published 25, risky 12, guess 5;
                           a contact form alone is 5
     buying signal     25  an open role matching icp.hiring_signals
                           (5 for a careers page with no matching role), and for
@@ -27,7 +27,7 @@ from sellbird.collectors.people import title_matches
 from sellbird.gate import do_not_contact_match
 
 SECTOR, DECISION_MAKER, REACHABLE, BUYING = 20, 30, 25, 25
-EMAIL_POINTS = {"verified": 25, "risky": 12, "guess": 5}
+EMAIL_POINTS = {"verified": 25, "published": 25, "risky": 12, "guess": 5}
 DEAD_STATUSES = {"lost", "opted_out"}
 
 
@@ -135,11 +135,13 @@ def company_fit(company: dict, prospects: list[dict], observations: list[dict],
         score += 5
         reasons.append("general inbox only")
 
-    best = max((EMAIL_POINTS.get((p.get("email_status") or "").lower(), 0) for p in live), default=0)
+    best_status = max((((p.get("email_status") or "").lower()) for p in live),
+                      key=lambda s: (EMAIL_POINTS.get(s, 0), s == "verified"), default="")
+    best = EMAIL_POINTS.get(best_status, 0)
     if best:
         score += best
-        label = {25: "verified email", 12: "risky email", 5: "guessed email"}[best]
-        reasons.append(label)
+        reasons.append({"verified": "verified email", "published": "published email",
+                        "risky": "risky email", "guess": "guessed email"}[best_status])
     elif any(o.get("signal_code") == "CONTACT_FORM_URL" for o in observations):
         score += 5
         reasons.append("contact form only")

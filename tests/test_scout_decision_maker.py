@@ -121,18 +121,18 @@ async def test_a_page_that_is_really_the_homepage_is_skipped(no_network):
 
 
 @pytest.mark.asyncio
-async def test_scout_reads_no_more_than_six_pages(no_network):
+async def test_scout_reads_no_more_than_eight_pages(no_network):
     links = "".join(f'<a href="/team/member-{i}/">Team member {i}</a>' for i in range(15))
     pages = {"https://acme.com": links}
     pages.update({f"https://acme.com/team/member-{i}/": f"<p>member {i}</p>" for i in range(15)})
     scout = site_scout(pages)
     site = await scout._read_site("acme.com")
-    assert len(site["pages"]) <= 6
-    assert len(scout.fetched) <= 9
+    assert len(site["pages"]) <= scout_mod.MAX_SITE_PAGES == 8
+    assert len(scout.fetched) <= 10
 
 
 @pytest.mark.asyncio
-async def test_published_first_name_addresses_set_the_owners_guess(no_network):
+async def test_a_pattern_seen_on_the_site_is_never_applied_to_someone_unlisted(no_network):
     pages = {
         "https://lanternagency.test": '<a href="/about-us/">About</a><a href="/contact-us/">Contact</a>',
         "https://lanternagency.test/about-us/": LANTERN,
@@ -142,9 +142,10 @@ async def test_published_first_name_addresses_set_the_owners_guess(no_network):
     scout = site_scout(pages)
     contacts = await scout._contacts_from_company("c1", "lanternagency.test", "Lantern Agency", "Marketing")
     named = [p for p in contacts if not p.is_company_inbox]
-    assert [(p.first_name, p.email) for p in named][:2] == [
-        ("Nate", "nate@lanternagency.test"), ("Iris", "iris@lanternagency.test")]
-    assert all(p.email_status == "guess" for p in named)   # unverified: never sent
+    # first@ is how this site spells addresses, but nobody published Nate's or
+    # Iris's: they are named, with no address, rather than a guessed one.
+    assert [(p.first_name, p.email, p.email_status) for p in named][:2] == [
+        ("Nate", "", "none"), ("Iris", "", "none")]
 
 
 @pytest.mark.asyncio
@@ -164,7 +165,7 @@ async def test_obfuscated_address_on_the_owners_card_is_theirs(no_network):
 
 
 @pytest.mark.asyncio
-async def test_inbox_is_added_when_the_owners_address_is_only_a_guess(no_network):
+async def test_inbox_is_added_when_the_owner_has_no_published_address(no_network):
     pages = {
         "https://whitlockheating.test": '<a href="/about-us/">About</a>',
         "https://whitlockheating.test/about-us/": WHITLOCK + '<a href="mailto:office@whitlockheating.test">Email</a>',
@@ -172,7 +173,8 @@ async def test_inbox_is_added_when_the_owners_address_is_only_a_guess(no_network
     scout = site_scout(pages)
     contacts = await scout._contacts_from_company("c1", "whitlockheating.test", "Whitlock", "HVAC")
     assert [p.is_company_inbox for p in contacts] == [False, True]
-    assert contacts[0].email_status == "guess" and contacts[1].email == "office@whitlockheating.test"
+    assert contacts[0].email_status == "none" and contacts[0].email == ""
+    assert contacts[1].email == "office@whitlockheating.test" and contacts[1].email_status == "published"
 
 
 @pytest.mark.asyncio
@@ -315,33 +317,13 @@ async def test_profile_collector_reports_a_challenge_without_trying_every_varian
 
 
 @pytest.mark.asyncio
-async def test_no_size_signal_keeps_the_first_last_default(no_network):
-    pages = {"https://bigcorp.com": "<h3>John Doe</h3><p>CEO</p>"}
-    scout = site_scout(pages)
-    [p, *_] = await scout._contacts_from_company("c1", "bigcorp.com", "BigCorp", "Software")
-    assert p.email == "john.doe@bigcorp.com"
-
-
-@pytest.mark.asyncio
-async def test_a_small_icp_allows_the_first_name_default(no_network):
+@pytest.mark.parametrize("size", ["", "1-10 employees"])
+async def test_nothing_published_means_no_address_whatever_the_size(no_network, size):
     pages = {"https://acme.com": "<h3>John Doe</h3><p>Owner</p>"}
     scout = site_scout(pages)
-    scout.config.icp.company_size = "1-10 employees"
+    scout.config.icp.company_size = size
     [p, *_] = await scout._contacts_from_company("c1", "acme.com", "Acme", "Roofing")
-    assert p.email == "john@acme.com"
-
-
-@pytest.mark.asyncio
-async def test_a_local_business_listing_allows_the_first_name_default(no_network):
-    pages = {"https://acme.com": "<h3>John Doe</h3><p>Owner</p>"}
-    scout = site_scout(pages)
-
-    async def company(domain):
-        return SimpleNamespace(id="c1", company_size="", source="discover:osm")
-
-    scout.state.get_company_by_domain = company
-    [p, *_] = await scout._contacts_from_company("c1", "acme.com", "Acme", "Roofing")
-    assert p.email == "john@acme.com"
+    assert (p.email, p.email_status) == ("", "none")
 
 
 @pytest.mark.asyncio

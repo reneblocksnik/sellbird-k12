@@ -77,7 +77,7 @@ _NAME_TOKEN = re.compile(r"^[A-Z][a-z]+(?:[-'’][A-Z]?[a-z]+)*\.?$|^[A-Z]\.$|^[
 
 
 def _word_ok(token: str) -> bool:
-    low = fold_accents(token.strip(".,'’")).lower()
+    low = re.sub(r"['’]s$", "", fold_accents(token.strip(".,'’")).lower())
     if not low or low in COMMON_WORDS or low in NON_NAME_WORDS:
         return False
     return not _NOUN_SUFFIX.search(low)
@@ -212,6 +212,58 @@ _FORMER = re.compile(
     r"\b(?:1[89]|20)\d{2}\s*[-–—]\s*(?:1[89]|20)\d{2}\b")
 
 
+# A page section, not a job: "Superintendent's Office", "Principal's Corner",
+# "Superintendent's Welcome", "Letter From the Principal".
+_SECTION_TITLE = re.compile(
+    r"(?i)^\W*(?:[\w .&-]+?['’]s\s+(?:office|corner|message|welcome|updates?|blog|news|page|desk|"
+    r"newsletter|letter|messages)|(?:letter|message|welcome|updates?|notes?)\s+(?:from|to)\b.*)\W*$")
+
+
+# Page furniture that was read as a person: titles that are links, reports, boards
+# and committees, years, or too long to be a job title.
+_STRAY_TITLE = re.compile(
+    r"(?i)^\W*(?:meet|view|read|published|download|learn|about|click|see|watch)\b|"
+    r"\b(?:vlogs?|blogs?|podcasts?|newsletters?|reports?|strategic plan|policies|policy|handbook|"
+    r"calendar|announcements?|alerts?|survey|minutes|agenda|livestream|boardbook)\b|"
+    r"\b(?:school board|board (?:member|president|chair|vice|secretary|treasurer|of (?:education|trustees|directors))|"
+    r"trustee|committee|pto|pta|parent (?:liaison|volunteer|teacher|group|association|council)|"
+    r"student (?:council|government|representative|ambassador|leader|body)|"
+    r"alumn[iae]|volunteer|booster|foundation|donor)\b|"
+    r"\b20\d\d\b")
+MAX_TITLE_CHARS = 90
+
+
+def is_stray_title(title: str) -> bool:
+    """A title that is page furniture or someone who is not a buyer (a board
+    member, a parent group, a student), not a staff role."""
+    title = re.sub(r"\s+", " ", html_lib.unescape(title or "")).strip()
+    return len(title) > MAX_TITLE_CHARS or bool(_STRAY_TITLE.search(title)) or is_section_title(title)
+
+
+def matches_exclusion(text: str, patterns) -> bool:
+    """Does ``text`` match any entry of the user's exclude list? An entry is a
+    phrase (whole words, any case) or, between slashes, a regular expression:
+    ``Catholic Connection``, ``/^finance\\b/``."""
+    for entry in patterns or []:
+        entry = (entry or "").strip()
+        if not entry:
+            continue
+        try:
+            if len(entry) > 2 and entry.startswith("/") and entry.endswith("/"):
+                if re.search(entry[1:-1], text or "", re.I):
+                    return True
+            elif re.search(rf"(?<![\w]){re.escape(entry)}(?![\w])", text or "", re.I):
+                return True
+        except re.error:
+            continue
+    return False
+
+
+def is_section_title(title: str) -> bool:
+    """True for a heading that names a page section rather than a role."""
+    return bool(_SECTION_TITLE.match(re.sub(r"\s+", " ", html_lib.unescape(title or "")).strip()))
+
+
 def is_owner_title(title: str) -> bool:
     title = fold_accents((title or "").strip())
     if not title or _SUBORDINATE.search(title) or _FORMER.search(title):
@@ -278,6 +330,16 @@ def owner_rank(title: str, owner: bool = False) -> int:
         return 80
     if re.search(r"\b(?:general manager|managing director)\b", low):
         return 60
+    # Schools: the superintendent or head runs it; whoever runs technology or
+    # safety is who a technology seller needs. Both outrank other chiefs and
+    # directors (student services, academics), who are rank 40 below.
+    if not _SUBORDINATE.search(low):
+        if re.search(r"\b(?:superintendent|head of school|head teacher|headteacher)\b", low):
+            return 70
+        if re.search(r"\b(?:technology|information|network|systems|security|safety|digital|"
+                     r"cto|cio|ciso|it)\b", low) and re.search(
+                         r"\b(?:director|chief|manager|officer|head|coordinator|administrator|engineer)\b", low):
+            return 65
     if re.search(r"\b(?:director|manager|head of|chief|directeur|directrice|gerante?|gestionnaire|"
                  r"responsable)\b", low) and not _SUBORDINATE.search(low):
         return 40
@@ -878,6 +940,9 @@ def find_people(pages: list[tuple[str, str]], domain: str, site_name: str = "") 
 _LINK_WEIGHTS = (
     (3, r"team|meet|leadership|staff|people|doctors?|dentists?|attorneys?|"
         r"lawyers?|physicians?|providers?|owners?|founders?|principals?|partners|who-?we-?are|bios?|"
+        # School and district sites keep their people under these.
+        r"administration|administrators?|cabinet|executive|central[- ]office|directory|"
+        r"district[- ]contacts?|superintendents?|"
         # French (Québec), accents folded: équipe, direction, qui sommes-nous
         r"equipe|direction|dirigeants|personnel|proprietaires?|fondat(?:eurs?|rices?)|"
         r"qui[- ]sommes[- ]nous|rencontrez[- ]\w+"),
@@ -1045,3 +1110,76 @@ def emails_on_page(html: str) -> list[str]:
         if domain.rpartition(".")[2] in _KNOWN_TLDS:
             add(f"{m.group(1)}@{domain}")
     return found
+
+
+_MAILTO_HREF = re.compile(r"(?i)^\s*mailto:")
+_NAME_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "a")
+_FREE_MAIL = {"gmail.com", "googlemail.com", "yahoo.com", "hotmail.com", "outlook.com",
+              "live.com", "icloud.com", "aol.com", "msn.com", "me.com"}
+
+
+def _card_name(node):
+    """The one personal name a card shows: (first, last); None when it shows
+    none; False when it shows several (a list, not a card)."""
+    names: dict[tuple[str, str], None] = {}
+    for el in node.find_all(_NAME_TAGS + ("span", "div", "p")):
+        classes = " ".join(el.get("class") or []).lower()
+        if el.name not in _NAME_TAGS and "name" not in classes:
+            continue
+        if el.name == "a" and not _MAILTO_HREF.match(el.get("href") or "") and "name" not in classes:
+            continue
+        text = re.sub(r"\s+", " ", el.get_text(" ")).strip()
+        if not text or len(text) > 60 or "@" in text:
+            continue
+        split = split_person_name(text)
+        if split:
+            names[(split[0].lower(), split[1].lower())] = None
+    if not names:
+        # Page builders that don't use headings (Google Sites): plain lines.
+        for line in node.stripped_strings:
+            line = re.sub(r"\s+", " ", line)
+            if len(line) > 40 or "@" in line or len(line.split()) > 4:
+                continue
+            split = split_person_name(line)
+            if split:
+                names[(split[0].lower(), split[1].lower())] = None
+    if len(names) > 1:
+        return False
+    return next(iter(names)) if names else None
+
+
+def card_emails(html: str) -> list[tuple[str, str, str]]:
+    """(address, first, last) for each address a page prints inside the same
+    card or row as one person's name: a `mailto:` link under "Dr. Thomas
+    Welch / Superintendent". The link's own spelling (twelch@, a nickname,
+    a hyphenated surname) doesn't matter: it sits in that person's card, so
+    it is theirs. A block that holds several addresses is a list, not a
+    card; it pairs nobody. Names come back lower-cased."""
+    from bs4 import BeautifulSoup
+
+    try:
+        soup = BeautifulSoup((html or "")[:MAX_PAGE_CHARS], "html.parser")
+    except Exception:
+        return []
+    pairs: dict[str, tuple[str, str]] = {}
+    for link in soup.find_all("a", href=_MAILTO_HREF):
+        addr = _clean_address(link.get("href") or "")
+        if not addr or addr in pairs:
+            continue
+        node = link
+        for _ in range(5):
+            node = node.parent
+            if node is None or getattr(node, "name", "") in ("body", "html", "[document]"):
+                break
+            here = {_clean_address(a.get("href") or "") for a in node.find_all("a", href=_MAILTO_HREF)}
+            here.discard("")
+            if len(here) > 1:
+                break
+            name = _card_name(node)
+            if name is False:
+                break
+            if name:
+                pairs[addr] = name
+                break
+    return [(addr, first, last) for addr, (first, last) in pairs.items()
+            if addr.rpartition("@")[2] not in _FREE_MAIL]

@@ -35,7 +35,8 @@ from sellbird.storage import BUSY_TIMEOUT_SECONDS  # noqa: E402,F401 (re-exporte
 
 # Email statuses the Writer drafts for. Shared with the heartbeat so it only
 # chooses write_campaign when there is something the Writer will act on.
-WRITABLE_EMAIL_STATUSES = ("verified", "risky")
+# "published": the address is printed on the person's own organisation's site.
+WRITABLE_EMAIL_STATUSES = ("verified", "published", "risky")
 # Settings key, per prospect: the user emailed them by hand from the
 # dashboard. Its value is the status they had before, so undo is exact; its
 # presence tells the Sender never to email them as well.

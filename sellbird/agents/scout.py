@@ -31,7 +31,7 @@ import logging
 import random
 import re
 from datetime import datetime, timezone
-from urllib.parse import parse_qs, quote_plus, urlparse
+from urllib.parse import parse_qs, quote_plus, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -43,7 +43,7 @@ from sellbird.collectors.profile import _reads_like_title, fold_accents, looks_l
 from sellbird.config import SellbirdConfig, EnvConfig, live_do_not_contact
 from sellbird.gate import do_not_contact_domain_match
 from sellbird.integrations.email_finder import (
-    DEFAULT_PATTERN, SMALL_BUSINESS_PATTERN, find_email, site_email_evidence,
+    _clean_name_part, site_email_evidence,
     verify_published_address,
 )
 from sellbird.integrations.linkedin import LinkedInAutomation
@@ -75,20 +75,16 @@ MAX_COMPANIES_PER_CYCLE = 10
 # links to (team, meet-the-doctors, about, contact...), never more than six
 # pages or ten requests per site. The fallback paths are only tried when the
 # menu offers fewer than two candidates.
-MAX_SITE_PAGES = 6
+MAX_SITE_PAGES = 8
 # Every request Scout makes for one company — homepage variants, menu pages,
 # inbox pages, the check that a second domain is theirs — shares this cap.
-MAX_SITE_FETCHES = 10
+MAX_SITE_FETCHES = 14
+# A staff directory is often an embedded app (an iframe on the school's own
+# domain or a subdomain of it): up to this many are read per site.
+MAX_EMBEDDED_PAGES = 2
 FALLBACK_SITE_PATHS = ("/about", "/about-us", "/team", "/our-team", "/contact", "/contact-us")
 # Named decision makers taken from one company per visit, likeliest first.
 MAX_CONTACTS_PER_COMPANY = 2
-# With no evidence of a company's email format, guess first@ only when
-# something independent of its website says it is small: the ICP's company
-# size, the company's own size on file, or a local-business listing as its
-# source. Otherwise first.last@, and verification decides. (first@ also
-# collides as a company grows: two Johns.)
-SMALL_COMPANY_MAX = 20
-LOCAL_BUSINESS_SOURCES = ("discover:osm", "discover:dataforseo_listings")
 
 # Company-inbox fallback: pages that publish a general address, and the
 # only mailboxes it will use, most likely read by the owner first. An
@@ -700,6 +696,7 @@ class Scout:
         self._seen_domains = set()
         self._site_reads, self._site_evidence, self._own_domains = {}, {}, {}
         self._challenged = set()
+        self.contact_stats = {}
         return await self._prospect_via_known_companies(limit=limit, profiled_only=True)
 
     async def _prospect_via_known_companies(
@@ -1224,30 +1221,39 @@ class Scout:
     async def _resolve_email(
         self, first_name: str, last_name: str, domain: str
     ) -> tuple[str, str]:
-        """Find an email and return (address, honest_status).
+        """The person's own published address, or none. Returns
+        (address, status).
 
-        Status is one of verified / risky / guess / invalid — the pipeline
-        never reports a mere pattern guess as verified (that old bug bounced
-        mail and burned domains). Passes env (verifier keys) and state (the
-        pattern cache) so the domain's pattern is learned once and reused.
+        Only an address the company's own site prints as this person's counts:
+        in their card ("Dr. Thomas Welch / Superintendent / mailto:...") or
+        spelled the way the site's other addresses are for their name. It is
+        checked with whatever verifier has credits: "verified" if one
+        confirms it, "invalid" if one rejects it, else "published" (the site
+        itself is the evidence). When the site prints no address for the
+        person, the status is "none" and the address is empty. A pattern is
+        never guessed: a mailbox nobody published may not exist, and mail to
+        it bounces.
         """
         if not (first_name and last_name and domain):
-            return "", "invalid"
-        # What the company's own site published: this person's exact address
-        # if it's there, and the default to guess with when nothing is.
+            return "", "none"
         evidence = getattr(self, "_site_evidence", {}).get(self._host(domain), {})
+        me = (_clean_name_part(first_name), _clean_name_part(last_name))
+        address = next((email for email, first, last in evidence.get("known") or []
+                        if (_clean_name_part(first), _clean_name_part(last)) == me), "")
+        if not address:
+            return "", "none"
+        return address, await self._grade_published(address)
+
+    async def _grade_published(self, address: str) -> str:
+        """verified / invalid / published for an address the site itself prints."""
         try:
-            result = await find_email(
-                first_name, last_name, domain,
-                verify=True, env=self.env, state=self.state,
-                known_emails=evidence.get("known") or None,
-                default_pattern=evidence.get("default", DEFAULT_PATTERN),
-                other_people=evidence.get("people") or None,
-            )
+            status = await verify_published_address(address, env=self.env)
         except Exception as e:
-            logger.debug(f"find_email failed for {domain}: {e}")
-            return "", "invalid"
-        return result.email, result.status
+            logger.debug(f"Verification failed for {address}: {e}")
+            return "published"
+        if status in ("verified", "invalid"):
+            return status
+        return "published"
 
     async def _score_contacts(self, contacts: list[Prospect]) -> list[Prospect]:
         """Use Claude to score and add personalization notes to found contacts.
@@ -1524,7 +1530,33 @@ Respond ONLY with the JSON array."""
             if any(norm(final) == norm(u) for u, _ in site["pages"]):
                 continue
             site["pages"].append((final, text))
+        await self._read_embedded(site, key)
         return site
+
+    async def _read_embedded(self, site: dict, key: str):
+        """Staff directories are often an app embedded in a page (an iframe on
+        the school's own domain or a subdomain of it). Read up to
+        MAX_EMBEDDED_PAGES of them, so the people and addresses inside count
+        as the site's own."""
+        norm = people_mod._norm_url
+        taken = 0
+        for page_url, text in list(site["pages"]):
+            for src in re.findall(r'(?is)<iframe\b[^>]*?\bsrc\s*=\s*["\']([^"\']+)["\']', text or ""):
+                if taken >= MAX_EMBEDDED_PAGES:
+                    return
+                url = urljoin(page_url, src.strip().replace("&amp;", "&"))
+                host = self._host(url)
+                if not url.startswith(("http://", "https://")) or not host \
+                        or not (host == key or host.endswith("." + key)):
+                    continue
+                if norm(url) in site["tried"] or len(site["pages"]) >= MAX_SITE_PAGES + MAX_EMBEDDED_PAGES:
+                    continue
+                site["tried"].add(norm(url))
+                resp = await self._site_fetch(site, url)
+                if resp is None:
+                    continue
+                taken += 1
+                site["pages"].append((str(getattr(resp, "url", "") or url), getattr(resp, "text", "") or ""))
 
     async def _site_fetch(self, site: dict, url: str):
         """A fetch charged to the company's request budget (MAX_SITE_FETCHES)."""
@@ -1556,25 +1588,46 @@ Respond ONLY with the JSON array."""
             found = self._people_from_cards(site["pages"])
 
         addresses: list[str] = []
-        for _, html in site["pages"]:
+        cards: list[tuple[str, str, str, str]] = []
+        for page_url, html in site["pages"]:
             for addr in people_mod.emails_on_page(html):
                 if addr not in addresses:
                     addresses.append(addr)
+            try:
+                for addr, first, last in people_mod.card_emails(html):
+                    cards.append((addr, first, last, page_url))
+            except Exception as e:
+                logger.debug(f"Card email pairing failed on {page_url}: {e}")
         site["addresses"] = addresses
-        await self._learn_email_evidence(domain, addresses, found)
+        await self._learn_email_evidence(domain, addresses, found, cards)
         return found
 
-    async def _learn_email_evidence(self, domain: str, addresses: list[str], found: list[dict]):
-        """Published addresses → the domain's pattern (and the exact address of
-        anyone named on the site), plus the default to guess with when there
-        is no evidence at all."""
+    async def _learn_email_evidence(self, domain: str, addresses: list[str], found: list[dict],
+                                    cards: list[tuple[str, str, str, str]] | None = None):
+        """Published addresses → the exact address of anyone named on the site
+        (spelled like their name, or printed in their own card), and the
+        domain's pattern for the record."""
         key = self._host(domain)
         named = [(p["first_name"], p["last_name"]) for p in found]
         known, pattern, confidence = site_email_evidence(addresses, named, key)
+        # An address printed inside a person's own card is theirs whatever its
+        # spelling (a nickname, a hyphenated surname). A name appearing in two
+        # cards with different addresses is ambiguous: neither is used.
+        urls: dict[str, str] = {}
+        by_person: dict[tuple[str, str], set[str]] = {}
+        for addr, first, last, url in cards or []:
+            by_person.setdefault((_clean_name_part(first), _clean_name_part(last)), set()).add(addr)
+            urls.setdefault(addr, url)
+        have = {(_clean_name_part(f), _clean_name_part(l)) for _, f, l in known}
+        for first, last in named:
+            me = (_clean_name_part(first), _clean_name_part(last))
+            addrs = by_person.get(me, set())
+            if me not in have and len(addrs) == 1:
+                known.append((next(iter(addrs)), first, last))
         self.__dict__.setdefault("_site_evidence", {})[key] = {
             "known": known,
             "people": named,
-            "default": SMALL_BUSINESS_PATTERN if await self._known_small(key) else DEFAULT_PATTERN,
+            "urls": urls,
         }
         if pattern:
             try:
@@ -1585,30 +1638,6 @@ Respond ONLY with the JSON array."""
                 logger.debug(f"Scout: learned pattern {pattern} for {key} ({confidence:.2f})")
             except Exception as e:
                 logger.debug(f"save_email_pattern failed: {e}")
-
-    async def _known_small(self, domain: str) -> bool:
-        """Is there a size signal independent of the website? The ICP's
-        company size, the company's size on file, or a local-business
-        listing (OpenStreetMap, DataForSEO Business Listings) as its source.
-        Three executives on a homepage say nothing about headcount."""
-        def upper(text: str) -> int | None:
-            nums = [int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", text or "")]
-            return max(nums) if nums else None
-
-        icp = getattr(getattr(self, "config", None), "icp", None)
-        bound = upper(getattr(icp, "company_size", "") or "")
-        if bound is not None and bound <= SMALL_COMPANY_MAX:
-            return True
-        try:
-            company = await self.state.get_company_by_domain(domain)
-        except Exception:
-            company = None
-        if company is None:
-            return False
-        size = upper(getattr(company, "company_size", "") or "")
-        if size is not None and size <= SMALL_COMPANY_MAX:
-            return True
-        return (getattr(company, "source", "") or "") in LOCAL_BUSINESS_SOURCES
 
     def _people_from_cards(self, pages: list[tuple[str, str]]) -> list[dict]:
         """Fallback: CSS-class team cards (first heading = name). Only names
@@ -1670,22 +1699,42 @@ Respond ONLY with the JSON array."""
 
         contacts: list[Prospect] = []
         named_on_site = False
-        considered = 0
+        stats = self.__dict__.setdefault("contact_stats", {})
         ranked = sorted(team_members, key=lambda m: -(m.get("rank") or 0))
+        # People whose address the site publishes first, then the rest: each
+        # group is capped on its own, so a published address further down the
+        # page is not crowded out by a superintendent who lists none.
+        evidence = getattr(self, "_site_evidence", {}).get(self._host(domain), {})
+        listed = {(_clean_name_part(f), _clean_name_part(l)) for _, f, l in evidence.get("known") or []}
+        chosen: list[dict] = []
+        taken = {True: 0, False: 0}
         for member in ranked:
             title = member.get("title", "")
             owner = bool(member.get("owner"))
-            if not (self._title_matches_icp(title) or (owner and self._icp_wants_owner())):
-                continue
-
             first_name = member.get("first_name", "")
             last_name = member.get("last_name", "")
+            # Page furniture ("Superintendent's Office", "Superintendent Vlog",
+            # a board president) and anything on the user's icp.exclude list.
+            if people_mod.is_stray_title(title) or people_mod.matches_exclusion(
+                    f"{first_name} {last_name} | {title} | {company_name}",
+                    getattr(getattr(getattr(self, "config", None), "icp", None), "exclude", [])):
+                continue
+            if not (self._title_matches_icp(title) or (owner and self._icp_wants_owner())):
+                continue
             if not first_name or not last_name:
                 continue
             named_on_site = True
-            if considered >= MAX_CONTACTS_PER_COMPANY:
-                break
-            considered += 1
+            has_address = (_clean_name_part(first_name), _clean_name_part(last_name)) in listed
+            if taken[has_address] >= MAX_CONTACTS_PER_COMPANY:
+                continue
+            taken[has_address] += 1
+            chosen.append(member)
+
+        for member in chosen:
+            title = member.get("title", "")
+            owner = bool(member.get("owner"))
+            first_name = member.get("first_name", "")
+            last_name = member.get("last_name", "")
 
             email, email_status = await self._resolve_email(
                 first_name, last_name, domain
@@ -1722,7 +1771,7 @@ Respond ONLY with the JSON array."""
         # only a guess (never sent). A named person found here who is
         # already a prospect (a revisit), or anyone already on file from
         # another source, means the company is covered.
-        reachable = any(c.email_status in ("verified", "risky") for c in contacts)
+        reachable = any(c.email_status in ("verified", "published", "risky") for c in contacts)
         if not reachable and (contacts or not named_on_site) \
                 and await self._company_uncontacted(company_id):
             inbox = await self._company_inbox_prospect(
@@ -1730,6 +1779,21 @@ Respond ONLY with the JSON array."""
             )
             if inbox:
                 contacts.append(inbox)
+
+        # What this visit found, for the dashboard's Find contacts card.
+        stats["companies"] = stats.get("companies", 0) + 1
+        site = getattr(self, "_site_reads", {}).get(self._host(domain), {})
+        if site.get("challenged"):
+            stats["blocked"] = stats.get("blocked", 0) + 1
+        elif not named_on_site:
+            stats["nobody_named"] = stats.get("nobody_named", 0) + 1
+        for c in contacts:
+            if c.is_company_inbox:
+                stats["inbox_only"] = stats.get("inbox_only", 0) + 1
+            elif c.email_status in ("verified", "published", "risky"):
+                stats["with_email"] = stats.get("with_email", 0) + 1
+            elif c.email_status == "none":
+                stats["without_email"] = stats.get("without_email", 0) + 1
         return contacts
 
     async def _observe_likely_owner(self, company_id: str, member: dict):
@@ -1776,16 +1840,12 @@ Respond ONLY with the JSON array."""
         Small trade businesses rarely list a team, but most publish an
         info@ or office@ address that the owner or office manager reads.
         Only an address printed on the company's own site is used, never a
-        guessed one, and it is verified like any other before sending.
+        guessed one; it is checked like any other and labelled published.
         """
         email = await self._find_inbox_address(domain)
         if not email:
             return None
-        try:
-            status = await verify_published_address(email, env=self.env)
-        except Exception as e:
-            logger.debug(f"Inbox verification failed for {email}: {e}")
-            status = "guess"
+        status = await self._grade_published(email)
         prospect = Prospect(
             email=email,
             email_status=status,

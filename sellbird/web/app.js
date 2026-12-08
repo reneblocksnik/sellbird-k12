@@ -132,6 +132,8 @@ const STATUS = {
   confirmed:      ['Confirmed', 'good'],
   // email deliverability
   verified:       ['Verified', 'good'],
+  published:      ['Published', 'good'],
+  none:           ['No email', 'idle'],
   risky:          ['Catch-all', 'waiting'],
   guess:          ['Unverified', 'idle'],
   invalid:        ['Invalid', 'bad'],
@@ -1908,14 +1910,34 @@ function fmtTokens(n) {
 }
 
 
+// The page a person was found on, as a short link; '' for a missing or unsafe URL.
+function evidenceLink(url, max) {
+  const href = safeHref(url);
+  if (!href) return '';
+  return '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' +
+    escHtml(String(url).replace(/^https?:\/\/(www\.)?/, '').slice(0, max || 60)) + '</a>';
+}
+
+const EMAIL_TIPS = {
+  published: 'The address is printed on their own organisation\'s website',
+  none: 'Named on their site, but no email address is published for them. Sellbird never guesses one.',
+};
+
 function emailTag(p) {
-  if (!p.email) return '';
   // Fall back to the legacy boolean for rows predating email_status.
   const status = p.email_status || (p.email_verified ? 'verified' : 'guess');
+  if (!p.email && status !== 'none') return '';
   if (!own(STATUS, status)) return '';
   const m = statusMeta(status);
-  return ' <span class="mini t-' + m.tone + '" title="Email ' + escHtml(m.label.toLowerCase()) + '">' +
-    escHtml(m.label) + '</span>';
+  return ' <span class="mini t-' + m.tone + '" title="' +
+    escHtml(own(EMAIL_TIPS, status) || 'Email ' + m.label.toLowerCase()) + '">' + escHtml(m.label) + '</span>';
+}
+
+// How reachable a person is by email: 'writable' (verified, published or
+// catch-all address), 'none' (named, no address) or 'other'.
+function emailState(p) {
+  if (!p.email) return 'none';
+  return ['verified', 'published', 'risky'].includes(p.email_status) ? 'writable' : 'other';
 }
 
 // Quota gauges for the ACTIVE provider only: Claude's are the numbers
@@ -2653,7 +2675,9 @@ async function showCompanyContacts(index) {
       const phoneIcon = p.phone_verified ? ' <span class="muted">&#10003;</span>' : '';
       html += '<tr><td><div class="cell-row"><span class="avatar">' + initials(p.first_name, p.last_name) + '</span>' +
           '<div class="cell-stack"><span class="cell-main">' + escHtml(p.first_name) + ' ' + escHtml(p.last_name) + '</span>' +
-          '<span class="cell-sub">' + escHtml(p.title) + '</span></div></div></td>' +
+          '<span class="cell-sub">' + escHtml(p.title) + '</span>' +
+          (evidenceLink(p.source_url, 50) ? '<span class="cell-sub">Found on ' + evidenceLink(p.source_url, 50) + '</span>' : '') +
+          '</div></div></td>' +
         '<td>' + escHtml(p.email) + emailTag(p) + '</td>' +
         '<td>' + escHtml(p.phone) + phoneIcon + '</td>' +
         '<td>' + (safeHref(p.linkedin_url) ? '<a href="' + safeHref(p.linkedin_url) + '" target="_blank" rel="noopener noreferrer">Profile</a>' : '') + '</td>' +
@@ -2689,7 +2713,7 @@ function fbCampaign(i) {
 
 // Search and the stage filter live outside the list, so the 15-second refresh
 // re-renders rows without losing what you typed.
-let _contactQuery = '', _contactFilter = 'all', _contactSource = 'all';
+let _contactQuery = '', _contactFilter = 'all', _contactSource = 'all', _contactEmail = 'all';
 let _pipeline = null;   // /api/pipeline: stage and source names, sequence length
 const STAGE_FALLBACK = {new: 'New', talking: 'Talking', meeting_booked: 'Meeting booked',
                         proposal: 'Proposal', won: 'Won', lost: 'Lost'};
@@ -2725,7 +2749,8 @@ async function loadContactCard() {
       : plural(n, 'company', 'companies') + ' read, no contacts looked for yet') + '</p>' +
     '<p class="s">' + (report
       ? 'Last run: ' + report.contacts_checked + ' checked, ' + report.new_people + ' new ' +
-        (report.new_people === 1 ? 'person' : 'people') + ', ' + report.remaining + ' left.' +
+        (report.new_people === 1 ? 'person' : 'people') + ', ' + report.remaining + ' left. ' +
+        contactFoundText(report.found || {}) +
         (report.stopped ? ' Stopped: ' + escHtml(report.stopped) + '.' : '')
       : 'Reads each team page, keeps people whose title matches your ideal customer, and looks for their email. ' +
         'Nothing is written or sent. "Find contacts" does 50 companies; "Find for all" keeps going until Stop.') + '</p></div>' +
@@ -2735,6 +2760,18 @@ async function loadContactCard() {
         '<button class="btn btn-sm rowbtn" onclick="runContacts(this, true)"' + (busy || !n ? ' disabled' : '') + '>Find for all</button>') +
     '</div></div>';
   if (running && !_contactPoll) _contactPoll = setInterval(loadContactCard, 4000);
+}
+
+// What the visits turned up: who can be written to, who was named without an
+// address (never guessed), and the sites that gave nothing.
+function contactFoundText(f) {
+  const parts = [];
+  if (f.with_email) parts.push(f.with_email + ' with an email printed on their site');
+  if (f.without_email) parts.push(f.without_email + ' named, no email published');
+  if (f.inbox_only) parts.push(f.inbox_only + ' with only a general inbox');
+  if (f.blocked) parts.push(f.blocked + ' sites refused to load');
+  if (f.nobody_named) parts.push(f.nobody_named + ' named nobody');
+  return parts.length ? parts.join(' · ') + '.' : '';
 }
 
 async function runContacts(btn, all) {
@@ -2780,6 +2817,7 @@ async function loadProspects() {
         '<input class="form-input" id="contact-search" type="search" placeholder="Search name, company, email" ' +
         'aria-label="Search people" oninput="_contactQuery=this.value;renderContacts()"></label>' +
       '<div class="chips" id="contact-sources" role="group" aria-label="Filter by source"></div>' +
+      '<div class="chips" id="contact-emails" role="group" aria-label="Filter by email"></div>' +
       '</div><div id="contact-rows"></div>';
     // A rebuild after an offline blip must show the search still applied.
     document.getElementById('contact-search').value = _contactQuery;
@@ -2804,6 +2842,7 @@ function contactMatches(p, f) {
 
 function setContactFilter(f) { _contactFilter = f; renderContacts(); }
 function setContactSource(s) { _contactSource = s; renderContacts(); }
+function setContactEmail(s) { _contactEmail = s; renderContacts(); }
 
 // Move someone to another stage. It sends nothing; a booking goes through
 // markMeeting, which also stops their follow-ups.
@@ -2845,6 +2884,7 @@ async function markMeeting(i) {
 function contactRow(p, i) {
   const name = [p.first_name, p.last_name].filter(Boolean).map(escHtml).join(' ') || escHtml(p.email);
   const role = [p.title, p.company].filter(Boolean).map(escHtml).join(', ');
+  const found = evidenceLink(p.source_url, 60) ? 'Found on ' + evidenceLink(p.source_url, 60) : '';
   const reach = [escHtml(p.email) + emailTag(p), p.phone ? escHtml(p.phone) +
     (p.phone_verified ? ' <span class="verified" title="Phone verified">&#10003;</span>' : '') : '']
     .filter(x => x.trim()).join(' · ');
@@ -2858,6 +2898,7 @@ function contactRow(p, i) {
     '<span class="who" aria-hidden="true">' + initials(p.first_name, p.last_name) + '</span>' +
     '<div class="grow"><p class="t">' + personLink(p.id, name) + '</p>' +
       (role ? '<p class="s">' + role + '</p>' : '') +
+      (found ? '<p class="s">' + found + '</p>' : '') +
       (reach ? '<p class="s">' + reach + '</p>' : '') +
       (p.next_step ? '<p class="s">Next: ' + escHtml(p.next_step) + '</p>' : '') +
       '<p class="time">' + meta + '</p></div>' +
@@ -2884,7 +2925,8 @@ function renderContacts() {
   if (!rowsEl) return;
   const q = _contactQuery.trim().toLowerCase();
   const found = p => !q || [p.first_name, p.last_name, p.company, p.email, p.title].join(' ').toLowerCase().includes(q);
-  const inSource = p => _contactSource === 'all' || sourceOf(p) === _contactSource;
+  const inSource = p => (_contactSource === 'all' || sourceOf(p) === _contactSource) &&
+    (_contactEmail === 'all' || emailState(p) === _contactEmail);
   const stages = [['all', 'Everyone']].concat(Object.keys(stageNames()).map(k => [k, stageNames()[k]]));
   filtersEl.innerHTML = stages.map(f =>
     '<button type="button" class="stage' + (f[0] === _contactFilter ? ' on' : '') + '" aria-pressed="' + (f[0] === _contactFilter) +
@@ -2897,6 +2939,13 @@ function renderContacts() {
     '<button type="button" class="chip-btn' + (s[0] === _contactSource ? ' on' : '') + '" aria-pressed="' + (s[0] === _contactSource) +
       '" onclick="setContactSource(' + jsq(s[0]) + ')">' + escHtml(s[1]) + ' <b>' +
       _prospects.filter(p => (s[0] === 'all' || sourceOf(p) === s[0]) && found(p)).length + '</b></button>').join('');
+
+  const emailsEl = document.getElementById('contact-emails');
+  if (emailsEl) emailsEl.innerHTML = [['all', 'Any email'], ['writable', 'Can email'], ['none', 'Named, no email']].map(s =>
+    '<button type="button" class="chip-btn' + (s[0] === _contactEmail ? ' on' : '') + '" aria-pressed="' + (s[0] === _contactEmail) +
+      '" onclick="setContactEmail(\'' + s[0] + '\')">' + escHtml(s[1]) + ' <b>' +
+      _prospects.filter(p => (s[0] === 'all' || emailState(p) === s[0]) && found(p) &&
+        (_contactSource === 'all' || sourceOf(p) === _contactSource)).length + '</b></button>').join('');
 
   const rows = _prospects.map((p, i) => [p, i]).filter(([p]) => contactMatches(p, _contactFilter) && found(p) && inSource(p));
   if (!rows.length) {

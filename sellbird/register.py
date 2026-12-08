@@ -78,15 +78,15 @@ def company_status(company: dict, prospects: list[dict], outbox: list[dict],
     statuses = {(p.get("email_status") or "") for p in live}
     has_form = any(o.get("signal_code") == "CONTACT_FORM_URL" for o in observations)
     form = " Contact form available." if has_form else ""
-    if "verified" in statuses or (send_to_risky and "risky" in statuses):
+    if statuses & {"verified", "published"} or (send_to_risky and "risky" in statuses):
         return "Ready", "Deliverable email found; Sellbird will write to it on a coming cycle"
     if "risky" in statuses:
         return "Not contacted", ("Only a risky (catch-all) email, which your rules don't send to. "
                                  "Try phone, LinkedIn or the cold-email domain later." + form)
-    if live and statuses <= {"guess", "invalid", ""}:
+    if live and statuses <= {"guess", "invalid", "none", ""}:
         who = ", ".join(sorted({(p.get("title") or "contact") for p in live}))[:120]
-        return "Not contacted", (f"Found {who}, but no valid email (address guessed or rejected by "
-                                 "the verifier). Try phone, LinkedIn or a contact database." + form)
+        return "Not contacted", (f"Found {who}, but their email is not published on the site (or "
+                                 "the verifier rejected it). Try phone, LinkedIn or a contact database." + form)
     if prospects and not live:
         if states & {"rejected", "failed", "cancelled"}:
             return "Not contacted", "Drafts were rejected or blocked before sending"

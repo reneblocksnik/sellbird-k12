@@ -113,3 +113,15 @@ async def test_only_read_companies_without_contacts_are_counted(tmp_path):
         await db.commit()
     assert await state.count_companies_needing_prospects() == 2                    # a and b
     assert await state.count_companies_needing_prospects(profiled_only=True) == 1  # a only
+
+
+def test_the_report_says_who_can_be_written_to_and_who_was_named_without_an_address(client, monkeypatch):
+    backlog = Backlog(120)
+    _install(monkeypatch, backlog)
+    # What the Scout counted during each batch (it resets the tally per call).
+    monkeypatch.setattr(scout_mod.Scout, "contact_stats",
+                        {"companies": 50, "with_email": 9, "without_email": 4, "blocked": 20}, raising=False)
+    client.post("/api/prospecting/run?all=1")
+    report = _wait(client)["last_report"]
+    assert backlog.batches == [50, 50, 20]
+    assert report["found"] == {"companies": 150, "with_email": 27, "without_email": 12, "blocked": 60}

@@ -21,7 +21,8 @@ class Prospect(BaseModel):
     last_name: str = ""        # required for a valid contact
     email: str = ""
     email_verified: bool = False
-    # verified / risky (catch-all) / guess (never auto-sent) / invalid / ""
+    # verified / published (printed on their own site) / risky (catch-all) /
+    # guess (never auto-sent) / none (named, no address published) / invalid / ""
     email_status: str = ""
     phone: str = ""
     phone_verified: bool = False

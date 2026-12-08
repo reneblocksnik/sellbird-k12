@@ -7,6 +7,34 @@ minor versions can still change behaviour.
 
 ## [Unreleased]
 
+### Changed
+
+- **The Scout no longer guesses email addresses.** It used to build `first.last@` from the
+  domain's likely pattern when a site printed no address. Now a person's address is used only
+  when the organisation's own site prints it: spelled for their name, or in their own card
+  (`mailto:` under "Dr. Thomas Welch / Superintendent", whatever the spelling). It is checked
+  with whatever verifier has credits: `verified`, `invalid`, or `published` when none can
+  decide. Someone named without a published address is kept with status `none` and never
+  written to; a general inbox printed on the site is the fallback, status `published`. Staff
+  directories embedded as an iframe on the site's own domain or a subdomain are read, up to
+  8 pages and 14 requests per site (was 6 and 10), and menu links named administration,
+  cabinet, executive, central office, directory or district contacts rank as people pages.
+  The People page shows a Published tag, a "Named, no email" filter and the page each person
+  was found on; Find contacts reports published, named-without-email, refused and nobody-named
+  counts. `published` is deliverable like `verified` (gate, Writer, exports, fit score).
+  `scripts/repair_guessed_emails.py` removes contacts stored under the old rule so they are
+  looked for again (`--recheck` revisits every company already visited).
+  When a site names more people than the two taken per company, the superintendent, head of
+  school and technology, security and safety leads now come before other chiefs and
+  directors (student services, academics); page sections such as "Superintendent's Office"
+  or "Principal's Corner" and the "Say Something" heading are no longer read as people.
+  More page furniture is dropped automatically: names made of page words ("District Profile",
+  "Finance Fridays", "Guiding Principles"), titles that are links, reports, vlogs, board
+  members, committees, PTO or years, and titles over 90 characters. Anything else can go on the
+  new `icp.exclude` list in `sellbird.yaml`: phrases (whole words, any case) or `/regex/`,
+  matched against a person's name, title and company. `scripts/remove_stray_people.py` applies
+  the same rules to people already stored.
+
 ### Fixed
 
 - **An SMTP inbox that can't log in to IMAP holds sending instead of reading
