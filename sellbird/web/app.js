@@ -2590,7 +2590,11 @@ function renderCompaniesPage(page) {
         '<span class="cell-sub">' + domain + '</span></div></td>' +
       '<td title="' + escHtml((c.fit_reasons || []).join(' · ')) + '">' +
         (typeof c.fit === 'number' ? meterHtml(c.fit) : '') + '</td>' +
-      '<td title="' + escHtml(c.register_why || '') + '">' + escHtml(c.register_status || '') + '</td>' +
+      '<td title="' + escHtml(c.register_why || '') + '"><div class="cell-stack"><span class="cell-main">' +
+        escHtml(c.register_status || '') + '</span>' +
+        (c.register_reach ? '<span class="cell-sub reach reach-' + escHtml(c.register_reach_kind || '') +
+          '" title="' + escHtml(c.register_reach) + '" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+          escHtml(c.register_reach) + '</span>' : '') + '</div></td>' +
       '<td>' + (c.industry ? '<span class="tag">' + escHtml(c.industry) + '</span>' : '') + '</td>' +
       '<td>' + escHtml(c.location) + '</td>' +
       '<td class="num">' + (c.contact_count || 0) + '</td>' +
@@ -2642,6 +2646,7 @@ function companyInfoCard(company, profile) {
     row('Why selected', escHtml(reg.why_selected || (company.fit_reasons || []).join(' · '))) +
     row('Status', '<b>' + escHtml(reg.status || company.register_status || '') + '</b>' +
       (reg.why_not_contacted || company.register_why ? ': ' + escHtml(reg.why_not_contacted || company.register_why) : '')) +
+    row('Reach via', escHtml(company.register_reach || '')) +
     row('People named on site', list(people, 8)) +
     row('Contact form', form ? link(form.value_text, form.value_text) : '') +
     row('Hiring', list(by('HIRING_ROLE'), 6)) +
@@ -2671,18 +2676,23 @@ async function showCompanyContacts(index) {
     html += '<div class="empty"><div class="copy">No contacts found at this company yet.</div></div></div>';
   } else {
     html += '<table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>LinkedIn</th><th>Status</th><th>Source</th></tr></thead><tbody>';
-    for (const p of data) {
+    // Who Sellbird can write to first, then the general inbox, then people
+    // named without an address; the server's order (score) within each.
+    const reachOrder = p => emailState(p) === 'writable' ? (p.first_name ? 0 : 1) : (p.first_name ? 3 : 2);
+    data.slice().sort((a, b) => reachOrder(a) - reachOrder(b)).forEach(p => {
       const phoneIcon = p.phone_verified ? ' <span class="muted">&#10003;</span>' : '';
       html += '<tr><td><div class="cell-row"><span class="avatar">' + initials(p.first_name, p.last_name) + '</span>' +
-          '<div class="cell-stack"><span class="cell-main">' + escHtml(p.first_name) + ' ' + escHtml(p.last_name) + '</span>' +
+          '<div class="cell-stack"><span class="cell-main">' +
+          (p.first_name ? escHtml(p.first_name) + ' ' + escHtml(p.last_name) : 'General inbox') + '</span>' +
           '<span class="cell-sub">' + escHtml(p.title) + '</span>' +
           (evidenceLink(p.source_url, 50) ? '<span class="cell-sub">Found on ' + evidenceLink(p.source_url, 50) + '</span>' : '') +
           '</div></div></td>' +
-        '<td>' + escHtml(p.email) + emailTag(p) + '</td>' +
+        '<td>' + (p.email ? escHtml(p.email) + emailTag(p)
+          : '<span class="muted">Not published on their site</span>') + '</td>' +
         '<td>' + escHtml(p.phone) + phoneIcon + '</td>' +
         '<td>' + (safeHref(p.linkedin_url) ? '<a href="' + safeHref(p.linkedin_url) + '" target="_blank" rel="noopener noreferrer">Profile</a>' : '') + '</td>' +
         '<td>' + badge(p.status) + '</td><td class="muted">' + sourceLabel(p.source) + '</td></tr>';
-    }
+    });
     html += '</tbody></table></div>';
   }
   el.innerHTML = html;

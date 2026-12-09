@@ -79,6 +79,12 @@ class ICPConfig(BaseModel):
     # company. For anything the built-in page-furniture rules miss, e.g.
     #   exclude: ["Catholic School Finder", "/^board\\b/"]
     exclude: list[str] = []
+    # For a likely buyer (superintendent, head of school, technology or safety
+    # lead) whose address the company's own site doesn't print, search the web
+    # for it: up to this many searches per company (0 = never). An address
+    # counts only when it is on the company's domain and printed next to the
+    # person's full name; it is stored as "published".
+    published_email_searches: int = 2
     # Discovery needs a radius, not a place name. Maps each entry in
     # `geography` to "lat,lng,radius_km" — e.g.
     #   "Denver, CO": "39.7392,-104.9903,50"
@@ -785,6 +791,13 @@ class WriterConfig(BaseModel):
     # the length, follow-ups to someone stop the moment they reply, book a
     # meeting or opt out. 1 means a first email and no follow-ups.
     sequence_length: int = Field(default=3, ge=1)
+    # A company whose only published address is its general inbox, but whose
+    # decision maker is named on its site: true = the first email is written
+    # to that person ("Hi Josh") and says it is going through the main office,
+    # so the office can pass it on. false (default) = it greets the company's
+    # team. Either way the email goes to the inbox, waits in the Outbox for
+    # approval, and is marked as sent to a general inbox.
+    address_named_via_inbox: bool = False
 
     @field_validator("email_rules", mode="before")
     @classmethod

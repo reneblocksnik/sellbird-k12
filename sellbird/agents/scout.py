@@ -1219,7 +1219,7 @@ class Scout:
         return out[:3]
 
     async def _resolve_email(
-        self, first_name: str, last_name: str, domain: str
+        self, first_name: str, last_name: str, domain: str, title: str = ""
     ) -> tuple[str, str]:
         """The person's own published address, or none. Returns
         (address, status).
@@ -1241,8 +1241,67 @@ class Scout:
         address = next((email for email, first, last in evidence.get("known") or []
                         if (_clean_name_part(first), _clean_name_part(last)) == me), "")
         if not address:
+            address = await self._search_published_address(first_name, last_name, domain, title)
+        if not address:
             return "", "none"
         return address, await self._grade_published(address)
+
+    async def _search_published_address(
+        self, first_name: str, last_name: str, domain: str, title: str = ""
+    ) -> str:
+        """An address for a decision maker the company's own pages don't list,
+        found where it is published elsewhere (a staff PDF, a county page, a
+        conference programme). Accepted only when it is on the company's
+        domain and the page or snippet prints it next to the person's full
+        name. Nothing is inferred from other addresses. Limited to likely
+        buyers and to icp.published_email_searches per company (0 turns it
+        off), since each search uses the search quota."""
+        icp = getattr(getattr(self, "config", None), "icp", None)
+        budget = getattr(icp, "published_email_searches", 0)
+        host = self._host(domain)
+        if not (budget and host and first_name and last_name):
+            return ""
+        if people_mod.owner_rank(title) < 65:
+            return ""
+        spent = self.__dict__.setdefault("_email_searches", {})
+        if spent.get(host, 0) >= budget:
+            return ""
+        spent[host] = spent.get(host, 0) + 1
+        name = f"{first_name} {last_name}"
+        try:
+            results = await self._web_search(f'"{name}" "@{host}"')
+        except Exception as e:
+            logger.debug(f"Address search failed for {name}: {e}")
+            return ""
+        me = (_clean_name_part(first_name), _clean_name_part(last_name))
+
+        def on_domain(addr: str) -> bool:
+            at = addr.rsplit("@", 1)[-1].lower()
+            return at == host or at.endswith("." + host)
+
+        def near_name(text: str, addr: str) -> bool:
+            low, i = text.lower(), text.lower().find(addr.lower())
+            window = low[max(0, i - 160): i + len(addr) + 160] if i >= 0 else ""
+            return first_name.lower() in window and last_name.lower() in window
+
+        pages = 0
+        for url, snippet in results[:5]:
+            for addr in people_mod.emails_on_page(snippet or ""):
+                if on_domain(addr) and near_name(snippet, addr):
+                    return addr
+            if pages >= 2 or not (self._host(url) == host or self._host(url).endswith("." + host)):
+                continue
+            pages += 1
+            resp = await self._fetch(url)
+            html = getattr(resp, "text", "") if resp is not None else ""
+            for addr, first, last in people_mod.card_emails(html):
+                if on_domain(addr) and (_clean_name_part(first), _clean_name_part(last)) == me:
+                    return addr
+            text = re.sub(r"<[^>]+>", " ", html or "")
+            for addr in people_mod.emails_on_page(html or ""):
+                if on_domain(addr) and near_name(text, addr):
+                    return addr
+        return ""
 
     async def _grade_published(self, address: str) -> str:
         """verified / invalid / published for an address the site itself prints."""
@@ -1715,6 +1774,8 @@ Respond ONLY with the JSON array."""
             last_name = member.get("last_name", "")
             # Page furniture ("Superintendent's Office", "Superintendent Vlog",
             # a board president) and anything on the user's icp.exclude list.
+            if not people_mod.counts_from_page(member.get("evidence_url", ""), title):
+                continue                 # a trustee's day job, not a school role
             if people_mod.is_stray_title(title) or people_mod.matches_exclusion(
                     f"{first_name} {last_name} | {title} | {company_name}",
                     getattr(getattr(getattr(self, "config", None), "icp", None), "exclude", [])):
@@ -1737,7 +1798,7 @@ Respond ONLY with the JSON array."""
             last_name = member.get("last_name", "")
 
             email, email_status = await self._resolve_email(
-                first_name, last_name, domain
+                first_name, last_name, domain, title
             )
 
             prospect = Prospect(

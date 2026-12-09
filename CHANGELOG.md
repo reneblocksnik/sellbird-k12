@@ -9,6 +9,19 @@ minor versions can still change behaviour.
 
 ### Changed
 
+- **Right people first, honest reachability.** Board, trustee, parent and donor pages yield a
+  contact only with a staff role (superintendent, head of school, principal, technology,
+  security, safety); a title that starts with another person's name ("Josh Wolman, Head of
+  School, ex officio") is dropped; superintendent/head of school rank 85 and technology/safety
+  leads 82. A general inbox now earns 10 reachable fit points (a named published or verified
+  address 25). Companies and the company page show **Reach via**, People sorts reachable
+  contacts first and says "Not published on their site" for the rest.
+- **New settings.** `icp.published_email_searches` (default 2): web search for a likely buyer's
+  address when the site prints none, accepted only on the company's domain beside the full
+  name. `writer.address_named_via_inbox` (default false): write to the named decision maker
+  through the general inbox, never claiming they asked. `scripts/remove_stray_people.py` also
+  removes contacts found only on board pages.
+
 - **The Scout no longer guesses email addresses.** It used to build `first.last@` from the
   domain's likely pattern when a site printed no address. Now a person's address is used only
   when the organisation's own site prints it: spelled for their name, or in their own card

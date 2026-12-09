@@ -548,6 +548,23 @@ class Writer:
             + lines
         )
 
+    async def _named_decision_maker(self, inbox_prospect):
+        """The best-ranked person named at this company with no address, when
+        writer.address_named_via_inbox is on; else None."""
+        if not getattr(getattr(self.config, "writer", None), "address_named_via_inbox", False):
+            return None
+        if not inbox_prospect.company_id:
+            return None
+        try:
+            people = await self.state.get_contacts_for_company(inbox_prospect.company_id)
+        except Exception:
+            return None
+        from sellbird.collectors.people import owner_rank
+        named = [p for p in people if p.first_name and not p.email
+                 and p.status not in ("lost", "opted_out")
+                 and owner_rank(p.title or "") >= 65]
+        return max(named, key=lambda p: owner_rank(p.title or ""), default=None)
+
     async def _write_personal_email(self, prospect) -> dict | None:
         """One grounded draft for one person. Facts in, one email out."""
         inbox_rule = ""
@@ -560,6 +577,14 @@ class Writer:
                 "\n- This goes to the company's general inbox, most likely read by the owner"
                 "\n  or the office manager. Use no first name; open with 'Hi there' or"
                 "\n  address the company's team.")
+            lead = await self._named_decision_maker(prospect)
+            if lead:
+                facts.append(f"- The person this is for: {lead.full_name()}, {lead.title}")
+                inbox_rule = (
+                    f"\n- This goes to the company's general inbox, but it is meant for"
+                    f"\n  {lead.full_name()} ({lead.title}). Open with 'Hi {lead.first_name},' and say"
+                    f"\n  in one short clause that you are writing through the main office, so"
+                    f"\n  they can pass it on. Do not claim they asked for it or that you spoke.")
         else:
             facts = [
                 f"- Name: {prospect.full_name()}",

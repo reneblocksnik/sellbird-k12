@@ -235,9 +235,35 @@ MAX_TITLE_CHARS = 90
 
 def is_stray_title(title: str) -> bool:
     """A title that is page furniture or someone who is not a buyer (a board
-    member, a parent group, a student), not a staff role."""
+    member, a parent group, a student), not a staff role. Also a "title" that
+    starts with another person's name ("Josh Wolman, Head of School"): the
+    page printed that person under the heading the scraper took as a name."""
     title = re.sub(r"\s+", " ", html_lib.unescape(title or "")).strip()
-    return len(title) > MAX_TITLE_CHARS or bool(_STRAY_TITLE.search(title)) or is_section_title(title)
+    if len(title) > MAX_TITLE_CHARS or _STRAY_TITLE.search(title) or is_section_title(title):
+        return True
+    head, comma, _ = title.partition(",")
+    return bool(comma) and split_person_name(head) is not None
+
+
+# Pages about a school's governors, alumni, parents or donors list volunteers
+# and their day jobs ("Partner", "CEO"), not the staff a seller wants. Only a
+# staff role found there still counts (the head of school sits on the board).
+_NON_STAFF_PAGE = re.compile(
+    r"(?i)(?:board|trustee|governor|governance|governing|alumn|parent-?(?:association|group|council|teacher)|"
+    r"\bpto\b|\bpta\b|donor|giving|foundation|booster)")
+_STAFF_ROLE = re.compile(
+    r"(?i)\b(?:superintendent|head of school|head teacher|headteacher|principal|technology|information|"
+    r"security|safety|cto|cio|ciso)\b")
+
+
+def is_non_staff_page(url: str) -> bool:
+    return bool(_NON_STAFF_PAGE.search(urlparse(url or "").path))
+
+
+def counts_from_page(url: str, title: str) -> bool:
+    """May a person found at ``url`` with this title be a contact? Anyone on an
+    ordinary page; only a staff role on a board, parent or donor page."""
+    return not is_non_staff_page(url) or bool(_STAFF_ROLE.search(title or ""))
 
 
 def matches_exclusion(text: str, patterns) -> bool:
@@ -332,14 +358,15 @@ def owner_rank(title: str, owner: bool = False) -> int:
         return 60
     # Schools: the superintendent or head runs it; whoever runs technology or
     # safety is who a technology seller needs. Both outrank other chiefs and
-    # directors (student services, academics), who are rank 40 below.
+    # directors (student services, academics, rank 40) and a "partner" (80);
+    # a trustee's "Partner" is kept out by counts_from_page, not by rank.
     if not _SUBORDINATE.search(low):
         if re.search(r"\b(?:superintendent|head of school|head teacher|headteacher)\b", low):
-            return 70
+            return 85
         if re.search(r"\b(?:technology|information|network|systems|security|safety|digital|"
                      r"cto|cio|ciso|it)\b", low) and re.search(
                          r"\b(?:director|chief|manager|officer|head|coordinator|administrator|engineer)\b", low):
-            return 65
+            return 82
     if re.search(r"\b(?:director|manager|head of|chief|directeur|directrice|gerante?|gestionnaire|"
                  r"responsable)\b", low) and not _SUBORDINATE.search(low):
         return 40

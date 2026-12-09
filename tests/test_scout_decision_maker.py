@@ -179,7 +179,7 @@ async def test_inbox_is_added_when_the_owner_has_no_published_address(no_network
 
 @pytest.mark.asyncio
 async def test_no_inbox_when_the_owner_has_a_deliverable_address(no_network, monkeypatch):
-    async def verified(first, last, domain, **kw):
+    async def verified(first, last, domain, title="", **kw):
         return f"{first.lower()}@{domain}", "verified"
 
     pages = {

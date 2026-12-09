@@ -33,6 +33,8 @@ def stray(row, exclude) -> bool:
         return False                         # a company inbox has no name to judge
     if people.split_person_name(f"{first} {last}") is None:
         return True                          # the name is made of page words
+    if not people.counts_from_page(row["source_url"] or "", title):
+        return True                          # a trustee's day job on a board page
     return people.is_stray_title(title) or people.matches_exclusion(
         f"{first} {last} | {title} | {company}", exclude)
 
@@ -48,7 +50,7 @@ def main(apply: bool) -> int:
         except (ValueError, TypeError):
             pass
     rows = [r for r in db.execute(
-        "SELECT id, company_id, first_name, last_name, title, company FROM prospects WHERE status = 'new'")
+        "SELECT id, company_id, first_name, last_name, title, company, source_url FROM prospects WHERE status = 'new'")
         if r["id"] not in drafted and stray(r, exclude)]
     for r in rows:
         print(f"  {r['first_name']} {r['last_name']} | {r['title']} | {r['company']}")

@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 
+from sellbird.collectors.people import owner_rank
 from sellbird.config import ComplianceConfig, live_do_not_contact
 from sellbird.fit import company_fit, current_roles
 from sellbird.gate import do_not_contact_match
@@ -98,6 +99,38 @@ def company_status(company: dict, prospects: list[dict], outbox: list[dict],
     return "Not processed yet", "Found by search; website not read yet"
 
 
+def reach_via(prospects: list[dict], send_to_risky: bool = False) -> tuple[str, str]:
+    """(kind, text): the best way to reach a company right now.
+
+    kind is "named" (a named person with an address Sellbird can write to),
+    "inbox" (only the company's general inbox, with the decision maker named
+    when there is one), "unlisted" (people named, no address published) or "".
+    """
+    ok = {"verified", "published"} | ({"risky"} if send_to_risky else set())
+    live = [p for p in prospects if (p.get("status") or "") not in ("lost", "opted_out")]
+    named = [p for p in live if (p.get("first_name") or "").strip()]
+
+    def best(people):
+        return max(people, key=lambda p: owner_rank(p.get("title") or ""), default=None)
+
+    def who(p):
+        return f"{p['first_name']} {p.get('last_name') or ''}".strip() + (
+            f", {p['title']}" if p.get("title") else "")
+
+    reachable = best([p for p in named if p.get("email") and (p.get("email_status") or "") in ok])
+    if reachable:
+        return "named", f"{who(reachable)} <{reachable['email']}>"
+    unlisted = best([p for p in named if not p.get("email")])
+    inbox = next((p for p in live if not (p.get("first_name") or "").strip()
+                  and p.get("email") and (p.get("email_status") or "") in ok), None)
+    if inbox:
+        return "inbox", f"General inbox <{inbox['email']}>" + (
+            f" (decision maker: {who(unlisted)}, no address published)" if unlisted else "")
+    if unlisted:
+        return "unlisted", f"Named, no email published: {who(unlisted)}"
+    return "", ""
+
+
 async def build_register(query_db, config, company_id: str | None = None) -> list[dict]:
     """Every company (or just ``company_id``), best fit first, as register rows."""
     one, args = ("", ()) if company_id is None else (" AND {col} = ?", (company_id,))
@@ -131,6 +164,7 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
         ps, obs = by_p.get(cid, []), by_obs.get(cid, [])
         fit, reasons = company_fit(c, ps, obs, config, dnc)
         status, why = company_status(c, ps, by_o.get(cid, []), obs, dnc, send_to_risky)
+        reach_kind, reach = reach_via(ps, send_to_risky)
         sector, area = c.get("industry") or "", c.get("location") or ""
         found = f"Found via {c['source']}" if c.get("source") else ""
         rows.append({
@@ -145,6 +179,8 @@ async def build_register(query_db, config, company_id: str | None = None) -> lis
             "why_selected": "; ".join(x for x in (found, " · ".join(reasons)) if x),
             "status": status,
             "why_not_contacted": why,
+            "reach_kind": reach_kind,       # dashboard only; the CSV leaves it out
+            "reach": reach,
             "contacts": _contacts(ps),
             "contact_form": next((o.get("value_text") or "" for o in obs
                                   if o.get("signal_code") == "CONTACT_FORM_URL"), ""),
