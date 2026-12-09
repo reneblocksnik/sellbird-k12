@@ -9,6 +9,11 @@ minor versions can still change behaviour.
 
 ### Changed
 
+- **Cloudflare-protected addresses in a person's card are read.** Sites that hide the `mailto:`
+  link as `/cdn-cgi/l/email-protection#...` (Edlio school sites, for one) now pair the decoded
+  address with the name in its card. `scripts/requeue_unlisted.py` re-queues people stored as
+  "named, no email" so they are re-read.
+
 - **Right people first, honest reachability.** Board, trustee, parent and donor pages yield a
   contact only with a staff role (superintendent, head of school, principal, technology,
   security, safety); a title that starts with another person's name ("Josh Wolman, Head of

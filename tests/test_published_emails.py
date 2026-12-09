@@ -169,3 +169,30 @@ async def test_a_superintendent_is_not_crowded_out_by_two_directors_and_a_headin
     contacts = await scout._contacts_from_company("c1", "x.org", "X", "K-12")
     assert [(p.last_name, p.email_status) for p in contacts if not p.is_company_inbox][0] == ("Ruvalcaba", "published")
     assert all(p.last_name != "Something" for p in contacts)
+
+
+# Edlio / Cloudflare sites hide the mailto: link as /cdn-cgi/l/email-protection#hex,
+# and the address lives on the parent domain (k12.nd.us), not the school's subdomain.
+def _cf(addr: str) -> str:
+    key = 0x39
+    return f"{key:02x}" + "".join(f"{ord(c) ^ key:02x}" for c in addr)
+
+
+CF_PAGE = ('<table><tr><td><p><span>Jessica Geis</span></p><div>Superintendent/Lincoln Elementary Principal</div>'
+           '<div><p><a href="/cdn-cgi/l/email-protection#{h}"><span class="__cf_email__" '
+           'data-cfemail="{h}">[email&#160;protected]</span></a></p></div></td></tr></table>')
+
+
+def test_a_cloudflare_protected_link_in_a_card_is_paired():
+    html = CF_PAGE.format(h=_cf("jessica.geis@k12.nd.us"))
+    assert people.card_emails(html) == [("jessica.geis@k12.nd.us", "jessica", "geis")]
+
+
+@pytest.mark.asyncio
+async def test_a_protected_address_on_the_parent_domain_is_published(no_network, monkeypatch):
+    _grade(monkeypatch, "guess")
+    html = CF_PAGE.format(h=_cf("jessica.geis@k12.nd.us"))
+    scout = site_scout({"https://beach.k12.nd.us": html}, titles=["Superintendent"])
+    contacts = await scout._contacts_from_company("c1", "beach.k12.nd.us", "BEACH 3", "K-12")
+    assert [(p.last_name, p.email, p.email_status) for p in contacts if not p.is_company_inbox] == [
+        ("Geis", "jessica.geis@k12.nd.us", "published")]

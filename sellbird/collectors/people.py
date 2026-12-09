@@ -1188,6 +1188,12 @@ def card_emails(html: str) -> list[tuple[str, str, str]]:
         soup = BeautifulSoup((html or "")[:MAX_PAGE_CHARS], "html.parser")
     except Exception:
         return []
+    # Cloudflare's email protection hides a mailto: link as /cdn-cgi/l/email-
+    # protection#<hex>; decode it so the card is paired like any other.
+    for link in soup.find_all("a", href=re.compile(r"(?i)/cdn-cgi/l/email-protection#[0-9a-f]{4,}")):
+        decoded = _clean_address(_cf_decode(link["href"].rsplit("#", 1)[-1]))
+        if decoded:
+            link["href"] = "mailto:" + decoded
     pairs: dict[str, tuple[str, str]] = {}
     for link in soup.find_all("a", href=_MAILTO_HREF):
         addr = _clean_address(link.get("href") or "")
